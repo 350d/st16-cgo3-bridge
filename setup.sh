@@ -148,12 +148,10 @@ In that case a USB 5 GHz dongle is the only option.
 EOF
     fi
     if [ "$changed" = 0 ]; then
-        echo "  nothing to do: no disable-wifi line and no driver blacklist."
-        echo "  If only one wireless card still shows up, the board has no onboard"
-        echo "  radio (or it is a 2.4 GHz-only model) - a USB 5 GHz dongle is needed."
-        exit 0
-    fi
-    cat <<'EOF'
+        echo "  the onboard radio is already enabled, nothing to remove."
+        echo "  continuing with the normal install."
+    else
+        cat <<'EOF'
 
 The onboard radio comes back only after a reboot. Then:
   1. ip link | grep wl           # the new card is usually wlan1
@@ -162,7 +160,8 @@ The onboard radio comes back only after a reboot. Then:
 
 Reboot now with:  sudo reboot
 EOF
-    exit 0
+        exit 0
+    fi
 fi
 
 # --------------------------------------------------------------------------- #

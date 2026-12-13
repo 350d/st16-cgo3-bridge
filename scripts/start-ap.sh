@@ -16,6 +16,11 @@ TMP=/run/cgo3-hostapd.conf
 prepare() {
     rfkill unblock wlan 2>/dev/null || true
     rfkill unblock all 2>/dev/null || true
+    # hostapd refuses to start when the control socket directory is missing.
+    mkdir -p /var/run/hostapd 2>/dev/null || true
+    # Anything still managing this interface will fight for it; hostapd then
+    # exits cleanly and the network never appears.
+    systemctl stop "wpa_supplicant@$IFACE" 2>/dev/null || true
     iw dev "$IFACE" set type __ap 2>/dev/null || true
     if [ -n "$COUNTRY" ]; then
         iw reg set "$COUNTRY" 2>/dev/null || true

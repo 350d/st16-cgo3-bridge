@@ -1,0 +1,15 @@
+[Unit]
+Description=CGO3 camera emulator (RTSP + CGI for the ST16)
+After=cgo3-net.service
+Requires=cgo3-net.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/cgo3-bridge/start-camera.sh
+Restart=always
+RestartSec=2
+# the emulator opens 554 and 8080, both privileged-enough to need root
+User=root
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=CGO3 bridge DHCP server for the ST16
+After=cgo3-ap.service
+Requires=cgo3-ap.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/cgo3-bridge/start-dhcp.sh
+Restart=always
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Start the CGO3 emulator in the foreground so systemd supervises it.
+set -eu
+
+. /etc/cgo3-bridge/config
+
+exec /usr/bin/python3 /opt/cgo3-bridge/cgo3_emulator.py \
+    --source "$SOURCE" \
+    --ip "$IP" \
+    --bind 0.0.0.0 \
+    --http-port "$HTTP_PORT" \
+    --rtsp-port "$RTSP_PORT" \
+    --fps "$FPS" \
+    --quiet

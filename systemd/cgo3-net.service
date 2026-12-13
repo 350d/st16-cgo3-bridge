@@ -1,0 +1,14 @@
+[Unit]
+Description=CGO3 bridge: address + port redirect on the access point card
+After=network.target
+Before=cgo3-ap.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/cgo3-bridge/net-up.sh
+ExecStop=-/usr/local/lib/cgo3-bridge/net-down.sh
+
+[Install]
+WantedBy=multi-user.target

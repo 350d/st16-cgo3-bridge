@@ -6,12 +6,24 @@ set -eu
 
 . /etc/cgo3-bridge/config
 
+# A freshly enabled onboard radio stays soft-blocked until something unblocks
+# it, and hostapd refuses a blocked card.
+rfkill unblock wifi 2>/dev/null || true
+rfkill unblock all 2>/dev/null || true
+
 ip link set "$IFACE" up
 ip addr flush dev "$IFACE" scope global || true
 ip addr add "$IP/$PREFIX" dev "$IFACE"
 
 if [ -n "$COUNTRY" ]; then
+    # brcmfmac takes its regulatory domain from the firmware, so set it in both
+    # places: the kernel now, and /etc/default/crda for the next boot.
     iw reg set "$COUNTRY" 2>/dev/null || true
+    if [ -f /etc/default/crda ]; then
+        sed -i "s|^REGDOMAIN=.*|REGDOMAIN=$COUNTRY|" /etc/default/crda 2>/dev/null || true
+    else
+        printf 'REGDOMAIN=%s\n' "$COUNTRY" > /etc/default/crda 2>/dev/null || true
+    fi
 fi
 
 # The stock camera answers on http://<ip>:80. When OpenHD's web UI already owns

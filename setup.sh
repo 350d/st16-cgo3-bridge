@@ -238,6 +238,15 @@ fi
 # --------------------------------------------------------------------------- #
 say "looking for a 5 GHz access-point card"
 
+# The onboard radio comes back from a firmware enable in a soft-blocked state,
+# which makes it invisible to a scan even though the device node exists.
+if [ "$DIAGNOSE" != 1 ] && [ "$DRY" != 1 ]; then
+    if command -v rfkill >/dev/null 2>&1; then
+        rfkill unblock wifi 2>/dev/null || true
+        rfkill unblock all 2>/dev/null || true
+    fi
+fi
+
 # Cache `iw phy` output once per phy: it is slow and we query it several times.
 IW_TMP=${TMPDIR:-/tmp}/cgo3-iw.$$
 mkdir -p "$IW_TMP"
@@ -333,6 +342,10 @@ if [ "$DIAGNOSE" = 1 ]; then
     echo "=== rfkill ==="
     if command -v rfkill >/dev/null 2>&1; then
         rfkill list 2>/dev/null | sed 's/^/  /' || echo "  (rfkill returned nothing)"
+        if rfkill list wifi 2>/dev/null | grep -q 'Soft blocked: yes'; then
+            echo "  WARNING: a radio is soft blocked; hostapd cannot use it."
+            echo "           fix: sudo rfkill unblock wifi"
+        fi
     else
         echo "  rfkill not installed"
     fi
@@ -415,8 +428,50 @@ if [ -n "$IFACE" ]; then
     is_monitor "$IFACE" && echo "warning: $IFACE is in monitor mode; it must be managed for hostapd"
 fi
 
+first_monitor_card() {
+    for dev in "$SYSFS"/class/net/*; do
+        name=$(basename "$dev")
+        [ -d "$dev/wireless" ] || continue
+        is_monitor "$name" && { echo "$name"; return 0; }
+    done
+    return 0
+}
+
 if [ -z "$IFACE" ]; then
     reserved=" $(openhd_cards | tr '\n' ' ') "
+
+    # Interface numbering changes once a second radio appears: the onboard card
+    # usually takes wlan0 and pushes the OpenHD dongle to wlan1. The name stored
+    # in hardware.conf then points at the wrong card and the video link dies.
+    # The mode is what tells them apart - the card in monitor mode is OpenHD's.
+    mon=$(first_monitor_card)
+    if [ -n "$mon" ]; then
+        mismatch=0
+        for r in $reserved; do
+            [ "$r" = "$mon" ] && continue
+            is_monitor "$r" && continue
+            mismatch=1
+        done
+        if [ "$mismatch" = 1 ]; then
+            say "OpenHD card name is stale in $HARDWARE_CONF"
+            echo "  configured: $(openhd_cards | tr '\n' ' ')"
+            echo "  actually in monitor mode: $mon"
+            if [ "$TOUCH_OPENHD" = 1 ] && [ -f "$HARDWARE_CONF" ]; then
+                if [ "$DRY" = 1 ]; then
+                    echo "  (dry run) would set WIFI_WB_LINK_CARDS=$mon"
+                else
+                    cp "$HARDWARE_CONF" "$HARDWARE_CONF.bak-cgo3" 2>/dev/null || true
+                    sed -i "s|^WIFI_WB_LINK_CARDS=.*|WIFI_WB_LINK_CARDS=$mon|" \
+                        "$HARDWARE_CONF"
+                    echo "  re-pointed WIFI_WB_LINK_CARDS to $mon (backup kept)"
+                fi
+            else
+                echo "  fix it yourself: WIFI_WB_LINK_CARDS=$mon"
+            fi
+            reserved=" $mon "
+        fi
+    fi
+
     for dev in "$SYSFS"/class/net/*; do
         name=$(basename "$dev")
         [ -d "$dev/wireless" ] || continue

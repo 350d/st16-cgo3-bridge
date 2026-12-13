@@ -136,6 +136,16 @@ phy_of() {
     iw dev "$1" info 2>/dev/null | awk '/wiphy/ {print "phy" $2; exit}'
 }
 
+# onboard (brcmfmac/platform) or USB dongle? useful when deciding what to buy
+bus_of() {
+    dev_path=$(readlink -f "$SYSFS/class/net/$1/device" 2>/dev/null || true)
+    case "$dev_path" in
+        *"/usb"*) echo "usb" ;;
+        "")       echo "?" ;;
+        *)        echo "onboard" ;;
+    esac
+}
+
 phy_info() {
     # $1 = phyN, prints the cached `iw phy` text
     phy=$1
@@ -184,31 +194,53 @@ describe_card() {
     fiveg=$(supports_5g "$name" && echo yes || echo no)
     ap=$(supports_ap "$name" && echo yes || echo no)
     mode=$(iw dev "$name" info 2>/dev/null | awk '/type/ {print $2}')
-    printf '  %-8s phy=%-6s mode=%-10s 5GHz=%s AP=%s\n' \
-        "$name" "${phy:-?}" "${mode:-?}" "$fiveg" "$ap"
+    bus=$(bus_of "$name")
+    printf '  %-8s phy=%-6s mode=%-10s 5GHz=%-3s AP=%-3s %s\n' \
+        "$name" "${phy:-?}" "${mode:-?}" "$fiveg" "$ap" "$bus"
+}
+
+# Explain why a card was skipped, so the operator knows what to change.
+skip_reason() {
+    name=$1
+    case "$reserved" in *" $name "*) echo "reserved for OpenHD in hardware.conf"; return;; esac
+    is_monitor "$name" && { echo "in monitor mode (OpenHD air link)"; return; }
+    supports_5g "$name" || { echo "no 5 GHz channels"; return; }
+    supports_ap "$name" || { echo "no AP mode support"; return; }
+    echo "usable"
 }
 
 if [ "$DIAGNOSE" = 1 ]; then
     echo "=== wireless interfaces ==="
+    found=0
     for dev in "$SYSFS"/class/net/*; do
         [ -d "$dev/wireless" ] || continue
+        found=1
         describe_card "$(basename "$dev")"
     done
+    [ "$found" = 1 ] || echo "  (none - no driver loaded?)"
+    echo
+    echo "=== rfkill ==="
+    if command -v rfkill >/dev/null 2>&1; then
+        rfkill list 2>/dev/null | sed 's/^/  /' || echo "  (rfkill returned nothing)"
+    else
+        echo "  rfkill not installed"
+    fi
     echo
     echo "=== regulatory domain ==="
-    iw reg get 2>/dev/null | head -6
+    iw reg get 2>/dev/null | head -6 | sed 's/^/  /'
     echo
     echo "=== cards reserved for OpenHD ($HARDWARE_CONF) ==="
     if [ -f "$HARDWARE_CONF" ]; then
         grep -E '^WIFI_(WB_LINK_CARDS|WIFI_HOTSPOT_CARD)=' "$HARDWARE_CONF" \
-            || echo "  (no WIFI_* entries)"
+            | sed 's/^/  /' || echo "  (no WIFI_* entries)"
     else
         echo "  $HARDWARE_CONF does not exist"
     fi
     echo
     echo "=== board ==="
-    cat /proc/device-tree/model 2>/dev/null | tr -d '\0'; echo
-    python3 -V 2>&1
+    printf '  model: '; cat /proc/device-tree/model 2>/dev/null | tr -d '\0'; echo
+    printf '  kernel: '; uname -r
+    printf '  python: '; python3 -V 2>&1
     exit 0
 fi
 
@@ -249,19 +281,60 @@ if [ -z "$IFACE" ]; then
             [ -d "$dev/wireless" ] || continue
             describe_card "$(basename "$dev")" | sed 's/^/ /'
         done
-        cat <<'EOF'
 
-The ST16 scanner only lists 5 GHz networks (Bind.java keeps frequency > 5000),
-so the camera AP cannot be 2.4 GHz, and the OpenHD wifibroadcast card is locked
-in monitor mode and cannot host an AP at the same time.
+        # Distinguish "one card, already used by OpenHD" from "no card at all":
+        # the first case needs a second dongle, the second one needs drivers.
+        wireless_count=0
+        usable_count=0
+        monitor_count=0
+        for dev in "$SYSFS"/class/net/*; do
+            [ -d "$dev/wireless" ] || continue
+            wireless_count=$((wireless_count + 1))
+            if is_monitor "$(basename "$dev")"; then
+                monitor_count=$((monitor_count + 1))
+            elif supports_5g "$(basename "$dev")" && supports_ap "$(basename "$dev")"; then
+                usable_count=$((usable_count + 1))
+            fi
+        done
 
-Options:
-  * Raspberry Pi 4 / 400 / CM4: use the onboard WiFi as the AP.
-    Make sure the onboard card is not listed in WIFI_WB_LINK_CARDS in
-    /boot/openhd/hardware.conf, then re-run:
-        sudo ./setup.sh --diagnose      # show what was detected
-        sudo ./setup.sh --iface wlan0    # force the onboard card
+        echo
+        if [ "$wireless_count" = 0 ]; then
+            cat <<'EOF'
+No wireless interface is present at all. Either the driver is not loaded or
+the card is not connected. Check with:
+    rfkill list
+    dmesg | tail -20
+    lsusb
 EOF
+        elif [ "$monitor_count" -ge 1 ] && [ "$usable_count" = 0 ]; then
+            cat <<'EOF'
+Every wireless card on this system is already used by OpenHD (monitor mode).
+A card in monitor mode cannot host an access point at the same time, so this
+build needs a SECOND wireless interface for the camera AP:
+
+  * Raspberry Pi 4 / 400 / CM4: enable the onboard WiFi and keep it out of
+    OpenHD's list. In /boot/openhd/hardware.conf:
+        WIFI_WB_LINK_CARDS=<only the USB card>
+        WIFI_WIFI_HOTSPOT_CARD=
+    Then re-run:
+        sudo ./setup.sh --diagnose       # confirm the onboard card appears
+        sudo ./setup.sh                  # let it pick the card automatically
+    If the onboard card shows up but is not picked, force it:
+        sudo ./setup.sh --iface wlan0
+
+  * Any other board (Pi 3, Zero 2 W): plug in a second 5 GHz USB dongle.
+    RTL8812AU, RTL8811CU and MT7612U are known to work in AP mode.
+
+The ST16 only lists 5 GHz networks (Bind.java keeps frequency > 5000), so the
+new card must support 5 GHz, not just 2.4 GHz.
+EOF
+        else
+            cat <<'EOF'
+A card was found but none qualifies. Check the reasons above, then either free
+the card for the access point or plug in a second 5 GHz dongle, and re-run
+    sudo ./setup.sh --diagnose
+EOF
+        fi
     } >&2
     exit 1
 fi

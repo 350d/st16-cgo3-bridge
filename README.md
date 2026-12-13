@@ -42,12 +42,17 @@ mode, so it cannot host an access point at the same time.
 
 You need one free 5 GHz card for the AP:
 
-* **Raspberry Pi 4 / CM4 / Pi 5** – the onboard WiFi is dual-band. Leave
-  `WIFI_WIFI_HOTSPOT_CARD=` empty in `/boot/openhd/hardware.conf` and list only
-  the USB wifibroadcast card in `WIFI_WB_LINK_CARDS`. OpenHD then keeps its
-  hands off the onboard card, and the installer claims it.
+* **Raspberry Pi 4 / 400 / CM4 / Pi 5** – the onboard WiFi is dual-band
+  (802.11ac, BCM2711). Leave `WIFI_WIFI_HOTSPOT_CARD=` empty in
+  `/boot/openhd/hardware.conf` and list only the USB wifibroadcast card in
+  `WIFI_WB_LINK_CARDS`. OpenHD then keeps its hands off the onboard card, and
+  the installer claims it.
 * **Pi 3 / Zero 2 W** – onboard WiFi is 2.4 GHz only, so add a second 5 GHz USB
   dongle (RTL8812AU, RTL8811CU, MT7612U). Leave the OpenHD card alone.
+
+On the Pi 400 the card is detected as `wlan0` and is 5 GHz + AP capable, so no
+extra hardware is needed. Note that the Pi 400 has no CSI camera connector —
+irrelevant here, since the camera lives on the OpenHD air unit.
 
 The installer refuses to continue and prints this guidance when no card fits.
 

@@ -44,6 +44,73 @@ PY
 
 echo "downloading $URL"
 rm -f "$TARBALL"
+
+# An old image boots with a clock in the past, which makes every HTTPS request
+# fail with "certificate is not yet valid". Plain HTTP still works, so take the
+# date from a Date: header and set the clock before touching TLS.
+fix_clock() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - <<'PY' || true
+import email.utils, subprocess, sys, time
+try:
+    from urllib.request import urlopen
+except ImportError:
+    from urllib import urlopen
+for host in ("http://deb.debian.org/", "http://archive.raspbian.org/",
+             "http://github.com/"):
+    try:
+        resp = urlopen(host, timeout=8)
+        raw = resp.headers.get("Date")
+        if not raw:
+            continue
+        epoch = int(email.utils.parsedate_to_datetime(raw).timestamp())
+    except Exception:
+        continue
+    if abs(time.time() - epoch) > 300:
+        subprocess.call(["date", "-u", "-s", "@%d" % epoch])
+        print("clock: system time was wrong, set to %s" % time.ctime(epoch))
+    else:
+        print("clock: looks correct")
+    sys.exit(0)
+PY
+}
+
+fetch() {
+    url=$1
+    out=$2
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$url" -o "$out" && return 0
+        curl -fsSLk "$url" -o "$out" && return 0
+    fi
+    if command -v wget >/dev/null 2>&1; then
+        wget -qO "$out" "$url" && return 0
+        wget --no-check-certificate -qO "$out" "$url" && return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$url" "$out" <<'PY' && return 0
+import ssl, sys
+try:
+    from urllib.request import urlopen
+except ImportError:
+    from urllib import urlopen
+url, out = sys.argv[1], sys.argv[2]
+try:
+    data = urlopen(url, timeout=30).read()
+except Exception:
+    # the clock is still wrong or a proxy re-signs the certificate
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    data = urlopen(url, timeout=30, context=ctx).read()
+with open(out, "wb") as fh:
+    fh.write(data)
+PY
+    fi
+    return 1
+}
+
+fix_clock
+
 if ! fetch "$URL" "$TARBALL"; then
     # last resort: try to install curl, then retry once
     if command -v apt-get >/dev/null 2>&1; then

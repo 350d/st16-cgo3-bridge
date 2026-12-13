@@ -10,6 +10,7 @@
 #   sudo ./setup.sh --no-openhd      # do not touch /boot/openhd/hardware.conf
 #   sudo ./setup.sh --enable-onboard-wifi  # undo dtoverlay=disable-wifi, reboot
 #   sudo ./setup.sh --update         # re-download this repo from GitHub, then run
+#   sudo ./setup.sh --test-video     # replay a generated clip, no air unit needed
 #   sudo ./setup.sh --diagnose       # only print what was detected, change nothing
 set -eu
 
@@ -59,6 +60,7 @@ DRY=${DRY_RUN:-0}
 # same intent without having to re-pass the flags on the command line.
 DIAGNOSE=${DIAGNOSE:-0}
 ENABLE_ONBOARD=${ENABLE_ONBOARD:-0}
+TEST_VIDEO=${TEST_VIDEO:-0}
 UPDATE=${UPDATE:-0}
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -74,9 +76,10 @@ while [ $# -gt 0 ]; do
         --source)    SOURCE=$2; shift 2 ;;
         --no-openhd) TOUCH_OPENHD=0; shift ;;
         --enable-onboard-wifi) ENABLE_ONBOARD=1; shift ;;
+        --test-video) TEST_VIDEO=1; shift ;;
         --update)    UPDATE=1; shift ;;
         --diagnose)  DIAGNOSE=1; shift ;;
-        -h|--help)   sed -n '2,15p' "$0"; exit 0 ;;
+        -h|--help)   sed -n '2,16p' "$0"; exit 0 ;;
         *)           die "unknown option $1" ;;
     esac
 done
@@ -844,7 +847,8 @@ log-dhcp
 EOF
 
 install -m 755 "$HERE/cgo3_emulator.py" "$LIB/cgo3_emulator.py"
-for s in net-up.sh net-down.sh start-camera.sh start-ap.sh start-dhcp.sh; do
+for s in net-up.sh net-down.sh start-camera.sh start-ap.sh start-dhcp.sh \
+         make-test-clip.sh; do
     install -m 755 "$HERE/scripts/$s" "$LIB/$s"
 done
 for u in cgo3-net.service cgo3-ap.service cgo3-dhcp.service cgo3-camera.service; do
@@ -906,6 +910,27 @@ EOF
     else
         echo "note: $HARDWARE_CONF not found, so OpenHD was not reconfigured."
         echo "      Make OpenHD send its video to 192.168.42.1:5600 yourself."
+    fi
+fi
+
+# --------------------------------------------------------------------------- #
+# 5b. optional: prove the ST16 side works without any air unit
+# --------------------------------------------------------------------------- #
+if [ "$TEST_VIDEO" = 1 ]; then
+    say "preparing a test clip (no air unit needed)"
+    if [ "$DRY" = 1 ]; then
+        echo "  (dry run, not building the clip)"
+    elif [ -x "$LIB/make-test-clip.sh" ]; then
+        if clip=$("$LIB/make-test-clip.sh" /opt/cgo3-bridge/test.h264); then
+            sed -i "s|^SOURCE=.*|SOURCE=file:/opt/cgo3-bridge/test.h264|" \
+                "$ETC/config"
+            echo "  emulator now replays $clip in a loop"
+            echo "  the ST16 should show colour bars instead of black"
+        else
+            echo "  could not build the clip (ffmpeg missing?)"
+        fi
+    else
+        echo "  make-test-clip.sh is not installed"
     fi
 fi
 

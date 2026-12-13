@@ -27,6 +27,23 @@ ETC=${CGO3_ROOT:-}/etc/cgo3-bridge
 LIB=${CGO3_ROOT:-}/usr/local/lib/cgo3-bridge
 SYSD=${CGO3_ROOT:-}/etc/systemd/system
 HARDWARE_CONF=${CGO3_ROOT:-}/boot/openhd/hardware.conf
+# Newer OpenHD images keep the boot partition at /boot/firmware, and some
+# builds put hardware.conf next to the OpenHD binaries instead.
+find_hardware_conf() {
+    for c in "${CGO3_ROOT:-}/boot/openhd/hardware.conf" \
+             "${CGO3_ROOT:-}/boot/firmware/openhd/hardware.conf" \
+             "${CGO3_ROOT:-}/etc/openhd/hardware.conf" \
+             "${CGO3_ROOT:-}/usr/local/etc/openhd/hardware.conf"; do
+        [ -f "$c" ] && { printf '%s\n' "$c"; return 0; }
+    done
+    # last resort: whatever the image actually shipped
+    found=$(find "${CGO3_ROOT:-}/boot" "${CGO3_ROOT:-}/etc" -maxdepth 4 \
+        -name 'hardware.conf' 2>/dev/null | head -1)
+    [ -n "$found" ] && printf '%s\n' "$found"
+    return 0
+}
+_found_conf=$(find_hardware_conf)
+[ -n "$_found_conf" ] && HARDWARE_CONF=$_found_conf
 SYSFS=${SYSFS_ROOT:-/sys}
 DRY=${DRY_RUN:-0}
 DIAGNOSE=0
@@ -357,7 +374,14 @@ if [ "$DIAGNOSE" = 1 ]; then
         grep -E '^WIFI_(WB_LINK_CARDS|WIFI_HOTSPOT_CARD)=' "$HARDWARE_CONF" \
             | sed 's/^/  /' || echo "  (no WIFI_* entries)"
     else
-        echo "  $HARDWARE_CONF does not exist"
+        echo "  not found. searched:"
+        for c in /boot/openhd/hardware.conf /boot/firmware/openhd/hardware.conf \
+                 /etc/openhd/hardware.conf /usr/local/etc/openhd/hardware.conf; do
+            echo "    $c"
+        done
+        echo "  OpenHD will not forward video until this file is found or set by hand."
+        echo "  Locate it with:"
+        echo "    sudo find / -name hardware.conf -not -path '*/proc/*' 2>/dev/null"
     fi
     echo
     echo "=== board ==="

@@ -65,19 +65,44 @@ if [ "$ENABLE_ONBOARD" = 1 ]; then
     changed=0
     for cfg in "${CGO3_ROOT:-}/boot/firmware/config.txt" "${CGO3_ROOT:-}/boot/config.txt"; do
         [ -f "$cfg" ] || continue
-        grep -qE '^[[:space:]]*dtoverlay=disable-wifi' "$cfg" || continue
+        grep -qE '^[[:space:]]*dtoverlay=(disable-wifi|pi3-disable-wifi)' "$cfg" || continue
         if [ "$DRY" = 1 ]; then
-            echo "  (dry run) would drop dtoverlay=disable-wifi from $cfg"
+            echo "  (dry run) would drop disable-wifi from $cfg"
             changed=1
             continue
         fi
         cp "$cfg" "$cfg.bak-cgo3"
-        sed -i '/^[[:space:]]*dtoverlay=disable-wifi/d' "$cfg"
-        echo "  removed dtoverlay=disable-wifi from $cfg (backup: $cfg.bak-cgo3)"
+        sed -i -e '/^[[:space:]]*dtoverlay=disable-wifi[[:space:]]*$/d' \
+               -e '/^[[:space:]]*dtoverlay=pi3-disable-wifi[[:space:]]*$/d' "$cfg"
+        echo "  removed disable-wifi from $cfg (backup: $cfg.bak-cgo3)"
         changed=1
     done
+    # The driver is often blocked in modprobe.d instead of (or in addition to)
+    # config.txt, so clear that too or the radio stays invisible after a reboot.
+    for f in "${CGO3_ROOT:-}"/etc/modprobe.d/*.conf; do
+        [ -f "$f" ] || continue
+        grep -qE '^[[:space:]]*blacklist[[:space:]]+(brcmfmac|brcmutil)' "$f" || continue
+        changed=1
+        if [ "$DRY" = 1 ]; then
+            echo "  (dry run) would drop brcmfmac/brcmutil blacklist from $f"
+            continue
+        fi
+        cp "$f" "$f.bak-cgo3"
+        sed -i -e '/^[[:space:]]*blacklist[[:space:]]*brcmfmac/d' \
+               -e '/^[[:space:]]*blacklist[[:space:]]*brcmutil/d' "$f"
+        echo "  removed brcmfmac/brcmutil blacklist from $f (backup: $f.bak-cgo3)"
+    done
+    if command -v modinfo >/dev/null 2>&1 && ! modinfo brcmfmac >/dev/null 2>&1; then
+        cat <<'EOF'
+
+The running kernel has no brcmfmac module. If both config.txt and modprobe.d
+are clean and the radio still does not appear, this OpenHD image ships a kernel
+built without the onboard WiFi driver, and no setting can bring it back.
+In that case a USB 5 GHz dongle is the only option.
+EOF
+    fi
     if [ "$changed" = 0 ]; then
-        echo "  nothing to do: no disable-wifi line found."
+        echo "  nothing to do: no disable-wifi line and no driver blacklist."
         echo "  If only one wireless card still shows up, the board has no onboard"
         echo "  radio (or it is a 2.4 GHz-only model) - a USB 5 GHz dongle is needed."
         exit 0
@@ -300,7 +325,27 @@ if [ "$DIAGNOSE" = 1 ]; then
     done
     [ "$showed" = 1 ] || echo "  (no config.txt found)"
     echo
-    echo "=== USB wireless adapters ==="
+    echo "=== driver blacklists / kernel ==="
+    found_bl=0
+    for f in "${CGO3_ROOT:-}"/etc/modprobe.d/*.conf; do
+        [ -f "$f" ] || continue
+        if grep -qE '^[[:space:]]*blacklist[[:space:]]+(brcmfmac|brcmutil)' "$f"; then
+            echo "  FOUND  driver blacklisted in $f"
+            grep -E '^[[:space:]]*blacklist[[:space:]]+(brcmfmac|brcmutil)' "$f" \
+                | sed 's/^/         /'
+            found_bl=1
+        fi
+    done
+    [ "$found_bl" = 1 ] || echo "  no brcmfmac/brcmutil blacklist"
+    if command -v modinfo >/dev/null 2>&1; then
+        if modinfo brcmfmac >/dev/null 2>&1; then
+            echo "  brcmfmac module present in this kernel"
+        else
+            echo "  NO brcmfmac module in this kernel (driver not built in)"
+        fi
+    fi
+    echo
+    echo "=== usb wireless adapters ==="
     if command -v lsusb >/dev/null 2>&1; then
         lsusb 2>/dev/null | grep -iE 'wireless|wlan|802.11|realtek|ralink|atheros|mediatek' \
             | sed 's/^/  /' || echo "  (no wireless adapter on USB)"

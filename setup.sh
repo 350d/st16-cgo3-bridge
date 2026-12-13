@@ -8,6 +8,7 @@
 #   sudo ./setup.sh --iface wlan1    # force the access-point card
 #   sudo ./setup.sh --channel 36     # 5 GHz channel (149 by default)
 #   sudo ./setup.sh --no-openhd      # do not touch /boot/openhd/hardware.conf
+#   sudo ./setup.sh --enable-onboard-wifi  # undo dtoverlay=disable-wifi, reboot
 #   sudo ./setup.sh --diagnose       # only print what was detected, change nothing
 set -eu
 
@@ -28,6 +29,7 @@ HARDWARE_CONF=${CGO3_ROOT:-}/boot/openhd/hardware.conf
 SYSFS=${SYSFS_ROOT:-/sys}
 DRY=${DRY_RUN:-0}
 DIAGNOSE=0
+ENABLE_ONBOARD=0
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 say() { printf '\n== %s\n' "$*"; }
@@ -41,6 +43,7 @@ while [ $# -gt 0 ]; do
         --http-port) HTTP_PORT=$2; shift 2 ;;
         --source)    SOURCE=$2; shift 2 ;;
         --no-openhd) TOUCH_OPENHD=0; shift ;;
+        --enable-onboard-wifi) ENABLE_ONBOARD=1; shift ;;
         --diagnose)  DIAGNOSE=1; shift ;;
         -h|--help)   sed -n '2,14p' "$0"; exit 0 ;;
         *)           die "unknown option $1" ;;
@@ -53,6 +56,43 @@ else
     [ "$(id -u)" = 0 ] || die "run with sudo"
 fi
 [ -f "$HERE/cgo3_emulator.py" ] || die "run this from the repository directory"
+
+# --------------------------------------------------------------------------- #
+# 0. bring the onboard radio back if the image switched it off
+# --------------------------------------------------------------------------- #
+if [ "$ENABLE_ONBOARD" = 1 ]; then
+    say "re-enabling the onboard WiFi"
+    changed=0
+    for cfg in "${CGO3_ROOT:-}/boot/firmware/config.txt" "${CGO3_ROOT:-}/boot/config.txt"; do
+        [ -f "$cfg" ] || continue
+        grep -qE '^[[:space:]]*dtoverlay=disable-wifi' "$cfg" || continue
+        if [ "$DRY" = 1 ]; then
+            echo "  (dry run) would drop dtoverlay=disable-wifi from $cfg"
+            changed=1
+            continue
+        fi
+        cp "$cfg" "$cfg.bak-cgo3"
+        sed -i '/^[[:space:]]*dtoverlay=disable-wifi/d' "$cfg"
+        echo "  removed dtoverlay=disable-wifi from $cfg (backup: $cfg.bak-cgo3)"
+        changed=1
+    done
+    if [ "$changed" = 0 ]; then
+        echo "  nothing to do: no disable-wifi line found."
+        echo "  If only one wireless card still shows up, the board has no onboard"
+        echo "  radio (or it is a 2.4 GHz-only model) - a USB 5 GHz dongle is needed."
+        exit 0
+    fi
+    cat <<'EOF'
+
+The onboard radio comes back only after a reboot. Then:
+  1. ip link | grep wl           # the new card is usually wlan1
+  2. /boot/openhd/hardware.conf  # keep it out of WIFI_WB_LINK_CARDS
+  3. sudo ./setup.sh             # installs the AP on that card
+
+Reboot now with:  sudo reboot
+EOF
+    exit 0
+fi
 
 # --------------------------------------------------------------------------- #
 # 1. packages
@@ -499,6 +539,29 @@ if [ "$TOUCH_OPENHD" = 1 ] && [ -f "$HARDWARE_CONF" ]; then
     else
         printf '\n[network]\nNW_MANUAL_FORWARDING_IPS=192.168.42.1\n' >> "$HARDWARE_CONF"
         echo "  (backup: $HARDWARE_CONF.bak-cgo3)"
+    fi
+
+    # OpenHD must not grab $IFACE for wifibroadcast: a card cannot be in monitor
+    # mode and host an access point at once. Keep it out of the card list and
+    # switch autodetect off, otherwise OpenHD re-adds every wireless interface.
+    if grep -q '^WIFI_ENABLE_AUTODETECT=true' "$HARDWARE_CONF" 2>/dev/null; then
+        if [ "$DRY" = 1 ]; then
+            echo "  (dry run) would set WIFI_ENABLE_AUTODETECT=false for $IFACE"
+        else
+            sed -i 's|^WIFI_ENABLE_AUTODETECT=.*|WIFI_ENABLE_AUTODETECT=false|' \
+                "$HARDWARE_CONF"
+            echo "  autodetect disabled so OpenHD leaves $IFACE alone"
+        fi
+    fi
+    if grep -q '^WIFI_WB_LINK_CARDS=.*'"$IFACE" "$HARDWARE_CONF" 2>/dev/null; then
+        if [ "$DRY" = 1 ]; then
+            echo "  (dry run) would drop $IFACE from WIFI_WB_LINK_CARDS"
+        else
+            kept=$(sed -n 's/^WIFI_WB_LINK_CARDS=//p' "$HARDWARE_CONF" \
+                | tr ',' '\n' | tr -d ' ' | grep -v "^$IFACE$" | paste -sd, -)
+            sed -i "s|^WIFI_WB_LINK_CARDS=.*|WIFI_WB_LINK_CARDS=$kept|" "$HARDWARE_CONF"
+            echo "  removed $IFACE from WIFI_WB_LINK_CARDS (now: ${kept:-empty})"
+        fi
     fi
 elif [ "$TOUCH_OPENHD" = 1 ]; then
     echo

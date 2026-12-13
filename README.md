@@ -74,6 +74,16 @@ On the ground Pi, with the OpenHD card already working:
 curl -fsSL https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/install.sh | sudo sh
 ```
 
+OpenHD images usually ship no `curl`. When that fails, use Python, which is
+always present because OpenHD itself needs it:
+
+```sh
+wget -qO- https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/scripts/fetch.py | sudo python3 - --diagnose
+```
+
+Both accept the same options, for example `... | sudo python3 - --enable-onboard-wifi`.
+Keep the arguments after the script, not after `sh`, or they are dropped.
+
 or from a local checkout:
 
 ```sh
@@ -81,7 +91,8 @@ sudo ./setup.sh
 ```
 
 Options: `--iface wlan1`, `--channel 36`, `--country DE`, `--password ...`,
-`--http-port 8080`, `--source rtp:5600`, `--no-openhd`.
+`--http-port 8080`, `--source rtp:5600`, `--no-openhd`, `--enable-onboard-wifi`,
+`--update`, `--diagnose`.
 
 The installer is idempotent: re-running it picks up a new card or channel
 without duplicating anything.

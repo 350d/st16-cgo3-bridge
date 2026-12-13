@@ -4,7 +4,7 @@ set -eu
 
 . /etc/cgo3-bridge/config
 
-exec /usr/bin/python3 /opt/cgo3-bridge/cgo3_emulator.py \
+exec /usr/bin/python3 /usr/local/lib/cgo3-bridge/cgo3_emulator.py \
     --source "$SOURCE" \
     --ip "$IP" \
     --bind 0.0.0.0 \

@@ -473,10 +473,25 @@ if [ "$DIAGNOSE" = 1 ]; then
     else
         echo "    nstat not installed; use: ss -uan | head"
     fi
-    echo "  camera service log (last lines):"
+    echo "camera service log (last lines):" 2>/dev/null || true
     if command -v journalctl >/dev/null 2>&1; then
         journalctl -u cgo3-camera -n 12 --no-pager 2>/dev/null \
             | sed 's/^/    /' || echo "    (no journal for cgo3-camera)"
+    fi
+    echo
+    echo "=== installed files (paths must agree) ==="
+    if [ -f "${CGO3_ROOT:-}/usr/local/lib/cgo3-bridge/cgo3_emulator.py" ]; then
+        echo "  emulator: /usr/local/lib/cgo3-bridge/cgo3_emulator.py (ok)"
+    else
+        echo "  emulator MISSING at /usr/local/lib/cgo3-bridge/cgo3_emulator.py"
+    fi
+    if grep -q '/usr/local/lib/cgo3-bridge/cgo3_emulator.py' \
+            "${CGO3_ROOT:-}/usr/local/lib/cgo3-bridge/start-camera.sh" 2>/dev/null; then
+        echo "  start-camera.sh points at it (ok)"
+    else
+        echo "  start-camera.sh points somewhere else - service will crash:"
+        grep -n 'exec' "${CGO3_ROOT:-}/usr/local/lib/cgo3-bridge/start-camera.sh" \
+            2>/dev/null | sed 's/^/    /' || echo "    (start-camera.sh absent)"
     fi
     echo
     echo "=== OpenHD settings (Evo keeps JSON, not hardware.conf) ==="

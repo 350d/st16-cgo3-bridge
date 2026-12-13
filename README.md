@@ -36,6 +36,16 @@ Two APK details make the "camera Wi-Fi" path safe to emulate:
 
 ## Hardware requirement
 
+Not sure which card will be picked? Ask the installer instead of guessing:
+
+```sh
+sudo ./setup.sh --diagnose
+```
+
+It prints every wireless interface with its mode, whether it has 5 GHz
+channels, whether it supports AP mode, the regulatory domain and which cards
+`hardware.conf` reserves for OpenHD. Nothing is changed.
+
 The ST16 camera scanner keeps only 5 GHz results (`Bind.java` drops everything
 with `frequency <= 5000`), and the OpenHD wifibroadcast card is stuck in monitor
 mode, so it cannot host an access point at the same time.

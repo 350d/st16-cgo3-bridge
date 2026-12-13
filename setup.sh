@@ -44,6 +44,15 @@ find_hardware_conf() {
 }
 _found_conf=$(find_hardware_conf)
 [ -n "$_found_conf" ] && HARDWARE_CONF=$_found_conf
+
+# OpenHD Evo dropped hardware.conf entirely: its settings live in a JSON file
+# under /usr/local/share/openhd, so there is nothing to edit here.
+OPENHD_EVO_DIR=
+for d in "${CGO3_ROOT:-}/usr/local/share/openhd" "${CGO3_ROOT:-}/etc/openhd"; do
+    if [ -d "$d" ] && [ -z "$OPENHD_EVO_DIR" ]; then
+        OPENHD_EVO_DIR=$d
+    fi
+done
 SYSFS=${SYSFS_ROOT:-/sys}
 DRY=${DRY_RUN:-0}
 DIAGNOSE=0
@@ -434,6 +443,42 @@ if [ "$DIAGNOSE" = 1 ]; then
     else
         echo "  lsusb not installed"
     fi
+    echo
+    echo "=== video source (does anything arrive on 5600/5800?) ==="
+    echo "  listening sockets:"
+    if command -v ss >/dev/null 2>&1; then
+        ss -lunp 2>/dev/null | awk 'NR==1 || /:5600|:5800|:554 |:8080/ {print "    " $0}'
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -lunp 2>/dev/null | awk 'NR==1 || /:5600|:5800/ {print "    " $0}'
+    else
+        echo "    (neither ss nor netstat available)"
+    fi
+    echo "  emitter side (OpenHD writes video here, should not be 0):"
+    if command -v nstat >/dev/null 2>&1; then
+        nstat -az 2>/dev/null | awk 'NR==1 || /Udp/ {print "    " $0}'
+    else
+        echo "    nstat not installed; use: ss -uan | head"
+    fi
+    echo "  camera service log (last lines):"
+    if command -v journalctl >/dev/null 2>&1; then
+        journalctl -u cgo3-camera -n 12 --no-pager 2>/dev/null \
+            | sed 's/^/    /' || echo "    (no journal for cgo3-camera)"
+    fi
+    echo
+    echo "=== OpenHD settings (Evo keeps JSON, not hardware.conf) ==="
+    if [ -n "$OPENHD_EVO_DIR" ]; then
+        echo "  directory: $OPENHD_EVO_DIR"
+        ls -1 "$OPENHD_EVO_DIR" 2>/dev/null | sed 's/^/    /'
+        # whatever the build calls the file, the card names inside must match
+        # the cards that are actually in monitor mode now.
+        echo "  card names mentioned in those files:"
+        grep -rhoE '"?(WIFI_WB_LINK_CARDS|wifi_wb_link_cards)"?[^,}]*' \
+            "$OPENHD_EVO_DIR" 2>/dev/null | sed 's/^/    /' | head -5 \
+            || echo "    (none found)"
+    else
+        echo "  no /usr/local/share/openhd or /etc/openhd on this system"
+        echo "  this build predates hardware.conf and Evo settings alike"
+    fi
     exit 0
 fi
 
@@ -734,8 +779,21 @@ if [ "$TOUCH_OPENHD" = 1 ] && [ -f "$HARDWARE_CONF" ]; then
     fi
 elif [ "$TOUCH_OPENHD" = 1 ]; then
     echo
-    echo "note: $HARDWARE_CONF not found, so OpenHD was not reconfigured."
-    echo "      Make OpenHD send its video to 192.168.42.1:5600 yourself."
+    if [ -n "$OPENHD_EVO_DIR" ]; then
+        cat <<EOF
+note: this looks like OpenHD Evo - no hardware.conf, settings in $OPENHD_EVO_DIR
+      Evo has no "forward to IP" switch, so the video has to be relayed locally.
+      Check what OpenHD already sends on this host, then relay it to the AP:
+          ss -lunp | grep -E '5600|5800'
+          ffmpeg -i rtp://127.0.0.1:5600 -c copy -f rtp rtp://192.168.42.1:5600
+
+      In the OpenHD web UI enable the wifi hotspot / local network, or set
+      NW_MANUAL_FORWARDING_IPS there; the emulator listens on 5600 and 5800.
+EOF
+    else
+        echo "note: $HARDWARE_CONF not found, so OpenHD was not reconfigured."
+        echo "      Make OpenHD send its video to 192.168.42.1:5600 yourself."
+    fi
 fi
 
 # --------------------------------------------------------------------------- #

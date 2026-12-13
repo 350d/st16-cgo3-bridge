@@ -70,6 +70,11 @@ else
     for bin in hostapd dnsmasq iw python3; do
         command -v "$bin" >/dev/null 2>&1 || die "$bin is missing"
     done
+
+    # ThreadingHTTPServer (used by the emulator) only exists from Python 3.7 on.
+    if ! python3 -c 'import http.server, sys; sys.exit(0 if hasattr(http.server, "ThreadingHTTPServer") else 1)' 2>/dev/null; then
+        die "python3 is too old ($(python3 -V 2>&1)), need 3.7+ for ThreadingHTTPServer"
+    fi
 fi
 
 # --------------------------------------------------------------------------- #

@@ -238,9 +238,35 @@ if [ "$DIAGNOSE" = 1 ]; then
     fi
     echo
     echo "=== board ==="
-    printf '  model: '; cat /proc/device-tree/model 2>/dev/null | tr -d '\0'; echo
+    printf '  model: '; cat "${CGO3_ROOT:-}/proc/device-tree/model" 2>/dev/null \
+        || cat /proc/device-tree/model 2>/dev/null | tr -d '\0'; echo
     printf '  kernel: '; uname -r
     printf '  python: '; python3 -V 2>&1
+    echo
+    echo "=== onboard WiFi disabled by the image? ==="
+    showed=0
+    for cfg in /boot/firmware/config.txt /boot/config.txt; do
+        [ -f "${CGO3_ROOT:-}$cfg" ] || continue
+        showed=1
+        if grep -qE '^[[:space:]]*dtoverlay=disable-wifi' "${CGO3_ROOT:-}$cfg"; then
+            echo "  FOUND  dtoverlay=disable-wifi in $cfg"
+            echo "         the onboard radio is switched off in the firmware;"
+            echo "         remove that line and reboot to get it back"
+        elif grep -qE 'dtoverlay=disable-wifi' "${CGO3_ROOT:-}$cfg"; then
+            echo "  FOUND  #dtoverlay=disable-wifi (commented out) in $cfg"
+        else
+            echo "  no disable-wifi in $cfg"
+        fi
+    done
+    [ "$showed" = 1 ] || echo "  (no config.txt found)"
+    echo
+    echo "=== USB wireless adapters ==="
+    if command -v lsusb >/dev/null 2>&1; then
+        lsusb 2>/dev/null | grep -iE 'wireless|wlan|802.11|realtek|ralink|atheros|mediatek' \
+            | sed 's/^/  /' || echo "  (no wireless adapter on USB)"
+    else
+        echo "  lsusb not installed"
+    fi
     exit 0
 fi
 
@@ -307,21 +333,42 @@ the card is not connected. Check with:
     lsusb
 EOF
         elif [ "$monitor_count" -ge 1 ] && [ "$usable_count" = 0 ]; then
-            cat <<'EOF'
+            # On Pi 4 / 400 / CM4 the onboard radio is often disabled in the
+            # firmware, which is why only the OpenHD dongle shows up.
+            onboard_disabled=0
+            for cfg in "${CGO3_ROOT:-}/boot/firmware/config.txt" \
+                       "${CGO3_ROOT:-}/boot/config.txt"; do
+                [ -f "$cfg" ] || continue
+                grep -qE '^[[:space:]]*dtoverlay=disable-wifi' "$cfg" \
+                    && onboard_disabled=1
+            done
+            if [ "$onboard_disabled" = 1 ]; then
+                cat <<'EOF'
+The onboard WiFi is disabled in the firmware: /boot/config.txt (or
+/boot/firmware/config.txt) contains  dtoverlay=disable-wifi
+
+On a Pi 4 / 400 / CM4 that line hides the dual-band radio that could serve as
+the camera AP. To use it instead of buying a dongle:
+
+    sudo sed -i '/^[[:space:]]*dtoverlay=disable-wifi/d' /boot/config.txt
+    sudo reboot
+
+Then make sure OpenHD does not claim it, in /boot/openhd/hardware.conf:
+    WIFI_WB_LINK_CARDS=<only the USB card>
+    WIFI_WIFI_HOTSPOT_CARD=
+
+and run the installer again. The new card appears as wlan1.
+EOF
+            else
+                cat <<'EOF'
 Every wireless card on this system is already used by OpenHD (monitor mode).
 A card in monitor mode cannot host an access point at the same time, so this
-build needs a SECOND wireless interface for the camera AP:
+build needs a SECOND wireless interface for the camera AP.
+EOF
+            fi
+            cat <<'EOF'
 
-  * Raspberry Pi 4 / 400 / CM4: enable the onboard WiFi and keep it out of
-    OpenHD's list. In /boot/openhd/hardware.conf:
-        WIFI_WB_LINK_CARDS=<only the USB card>
-        WIFI_WIFI_HOTSPOT_CARD=
-    Then re-run:
-        sudo ./setup.sh --diagnose       # confirm the onboard card appears
-        sudo ./setup.sh                  # let it pick the card automatically
-    If the onboard card shows up but is not picked, force it:
-        sudo ./setup.sh --iface wlan0
-
+  * Raspberry Pi 4 / 400 / CM4: use the onboard WiFi as the AP (see above).
   * Any other board (Pi 3, Zero 2 W): plug in a second 5 GHz USB dongle.
     RTL8812AU, RTL8811CU and MT7612U are known to work in AP mode.
 

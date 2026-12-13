@@ -467,6 +467,28 @@ if [ "$DIAGNOSE" = 1 ]; then
     else
         echo "    (neither ss nor netstat available)"
     fi
+    echo "  ALL udp listeners (find OpenHD's real video port here):"
+    if command -v ss >/dev/null 2>&1; then
+        ss -lunp 2>/dev/null | awk '/udp|UNCONN/ {print "    " $0}' | head -20
+    fi
+    echo "  OpenHD processes and their sockets:"
+    if command -v pgrep >/dev/null 2>&1; then
+        for p in $(pgrep -f 'openhd|qopenhd|ohd_' 2>/dev/null | head -5); do
+            echo "    pid $p: $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | cut -c1-90)"
+        done
+        pgrep -f 'openhd|qopenhd|ohd_' >/dev/null 2>&1 \
+            || echo "    (no OpenHD process found by name)"
+    fi
+    echo "  OpenHD service units:"
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl list-units --type=service --no-pager 2>/dev/null \
+            | awk '/openhd|ohd|qopenhd/ {print "    " $1 " " $3 " " $4}' \
+            || echo "    (none)"
+    fi
+    echo "  interfaces (is a video stream arriving on any of them?):"
+    if command -v ip >/dev/null 2>&1; then
+        ip -brief addr 2>/dev/null | sed 's/^/    /'
+    fi
     echo "  emitter side (OpenHD writes video here, should not be 0):"
     if command -v nstat >/dev/null 2>&1; then
         nstat -az 2>/dev/null | awk 'NR==1 || /Udp/ {print "    " $0}'

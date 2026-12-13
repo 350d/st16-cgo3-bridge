@@ -9,6 +9,7 @@
 #   sudo ./setup.sh --channel 36     # 5 GHz channel (149 by default)
 #   sudo ./setup.sh --no-openhd      # do not touch /boot/openhd/hardware.conf
 #   sudo ./setup.sh --enable-onboard-wifi  # undo dtoverlay=disable-wifi, reboot
+#   sudo ./setup.sh --update         # re-download this repo from GitHub, then run
 #   sudo ./setup.sh --diagnose       # only print what was detected, change nothing
 set -eu
 
@@ -30,6 +31,7 @@ SYSFS=${SYSFS_ROOT:-/sys}
 DRY=${DRY_RUN:-0}
 DIAGNOSE=0
 ENABLE_ONBOARD=0
+UPDATE=0
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 say() { printf '\n== %s\n' "$*"; }
@@ -44,11 +46,55 @@ while [ $# -gt 0 ]; do
         --source)    SOURCE=$2; shift 2 ;;
         --no-openhd) TOUCH_OPENHD=0; shift ;;
         --enable-onboard-wifi) ENABLE_ONBOARD=1; shift ;;
+        --update)    UPDATE=1; shift ;;
         --diagnose)  DIAGNOSE=1; shift ;;
-        -h|--help)   sed -n '2,14p' "$0"; exit 0 ;;
+        -h|--help)   sed -n '2,15p' "$0"; exit 0 ;;
         *)           die "unknown option $1" ;;
     esac
 done
+
+if [ "$UPDATE" = 1 ]; then
+    say "updating the repository from GitHub"
+    [ "$(id -u)" = 0 ] || die "--update needs sudo"
+    DEST=${CGO3_UPDATE_DIR:-/opt/cgo3-bridge-src}
+    URL=https://github.com/${REPO:-350d/st16-cgo3-bridge}/archive/refs/heads/${BRANCH:-main}.tar.gz
+    TMP=${TMPDIR:-/tmp}/cgo3-update.$$.tar.gz
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$URL" -o "$TMP" || curl -fsSLk "$URL" -o "$TMP" || true
+    fi
+    if [ ! -s "$TMP" ] && command -v wget >/dev/null 2>&1; then
+        wget -qO "$TMP" "$URL" || wget --no-check-certificate -qO "$TMP" "$URL" || true
+    fi
+    if [ ! -s "$TMP" ] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$URL" "$TMP" <<'PY' || true
+import ssl, sys
+from urllib.request import urlopen
+url, out = sys.argv[1], sys.argv[2]
+try:
+    data = urlopen(url, timeout=30).read()
+except Exception:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    data = urlopen(url, timeout=30, context=ctx).read()
+open(out, "wb").write(data)
+PY
+    fi
+    if [ ! -s "$TMP" ]; then
+        rm -f "$TMP"
+        die "could not download $URL"
+    fi
+    rm -rf "$DEST.new"
+    mkdir -p "$DEST.new"
+    tar -xzf "$TMP" -C "$DEST.new" --strip-components=1 \
+        || { rm -rf "$DEST.new" "$TMP"; die "downloaded file is not a valid archive"; }
+    rm -f "$TMP"
+    chmod +x "$DEST.new"/*.sh 2>/dev/null || true
+    echo "  fetched the latest main into $DEST.new"
+    echo "  re-running the fresh setup.sh without --update"
+    cd "$DEST.new"
+    exec sh ./setup.sh "$@"
+fi
 
 if [ "$DRY" = 1 ] || [ "$DIAGNOSE" = 1 ]; then
     echo "== skipping root check"

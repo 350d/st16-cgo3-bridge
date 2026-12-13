@@ -142,7 +142,7 @@ fi
 
 SSID=${SSID:-}
 if [ -z "$SSID" ]; then
-    mac=$(cat "/sys/class/net/$IFACE/address" 2>/dev/null | tr -d ':' | tr -d '\n')
+    mac=$(cat "$SYSFS/class/net/$IFACE/address" 2>/dev/null | tr -d ':' | tr -d '\n')
     [ -n "$mac" ] || mac=a1b2c3
     SSID="CGO3P_$(printf '%s' "$mac" | tail -c 6)"
 fi

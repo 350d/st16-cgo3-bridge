@@ -884,3 +884,31 @@ if [ "$DRY" != 1 ]; then
         fi
     done
 fi
+
+# The last unknown after a clean install is whether video actually reaches the
+# emulator, because everything else can look healthy while the port stays empty.
+if [ "$DRY" != 1 ]; then
+    sleep 3
+    say "is video arriving from OpenHD?"
+    log=/var/log/cgo3-camera.log
+    if [ -s "$log" ] && grep -q 'video is now arriving' "$log"; then
+        echo "  yes: $(grep 'video is now arriving' "$log" | tail -1)"
+    elif [ -s "$log" ]; then
+        echo "  not yet - nothing has arrived on the video ports."
+        if command -v ss >/dev/null 2>&1; then
+            echo "  sockets on this host:"
+            ss -lunp 2>/dev/null | awk '/:5600|:5800/ {print "    " $0}'
+        fi
+        cat <<EOF
+  OpenHD is either not feeding this host or is using another port.
+  Find its stream, then point the emulator at it:
+      ss -lunp | grep -E '5600|5800|OVD|rtsp'
+  If OpenHD keeps video on a different port, re-run with the real one:
+      sudo bash /opt/cgo3-bridge-src/setup.sh --source rtp:PORT
+EOF
+    else
+        echo "  no log yet at $log"
+    fi
+    rtsp_n=$(ss -ltn 2>/dev/null | grep -c ':554 ' || true)
+    echo "  RTSP for the ST16: ${rtsp_n:-0} listener(s) on :554"
+fi

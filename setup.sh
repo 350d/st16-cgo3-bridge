@@ -671,13 +671,47 @@ EOF
     exit 1
 fi
 
-[ -n "$CHANNEL" ] || CHANNEL=149
-if [ -z "$COUNTRY" ]; then
-    # `iw reg get` prints "country DE:" on the line after the global header
-    COUNTRY=$(iw reg get 2>/dev/null \
-        | sed -n 's/^country \([A-Z][A-Z]\):.*/\1/p' | head -1)
-fi
 [ -n "$COUNTRY" ] || COUNTRY=US
+
+# A card can list 5 GHz channels but still refuse to transmit on them: the
+# regulatory domain (or the card's own firmware) may forbid that exact one.
+# Channel 149 is often blocked in ETSI countries, so fall back to 36.
+channel_enabled_5g() {
+    # $1 = channel number. Real iw output: " * 5745 MHz [149] (20.0 dBm)"
+    # or "(disabled)" / "(no IR)" when the channel cannot transmit.
+    phy_info "$(phy_of "$IFACE")" 2>/dev/null | awk -v want="$1" '
+        /MHz/ {
+            freq = ""; num = ""
+            for (i = 1; i <= NF; i++) {
+                if (freq == "" && $i ~ /^[0-9]+(\.[0-9]+)?$/) freq = $i
+                if ($i ~ /^\[[0-9]+\]$/) {
+                    num = $i
+                    gsub(/[\[\]]/, "", num)
+                }
+            }
+            if (freq != "" && freq + 0 >= 4900 && freq + 0 <= 6000) {
+                if (num != "" && num + 0 == want) {
+                    if ($0 ~ /disabled|no IR|radar/) { print "blocked"; exit }
+                    print "ok"; exit
+                }
+                if (num == "" && want == 0) { print "ok"; exit }
+            }
+        }'
+}
+if [ -n "$CHANNEL" ]; then
+    verdict=$(channel_enabled_5g "$CHANNEL")
+    if [ "$verdict" = "blocked" ]; then
+        echo "warning: channel $CHANNEL is not usable in country $COUNTRY"
+        echo "         (the card or the regulatory domain forbids it)"
+    fi
+elif [ "$(channel_enabled_5g 149)" = "blocked" ]; then
+    CHANNEL=$([ "$(channel_enabled_5g 36)" = "blocked" ] && echo 40 || echo 36)
+    echo "note: channel 149 is blocked in country $COUNTRY, using $CHANNEL instead"
+    echo "      the ST16 only needs a 5 GHz channel, not a specific one"
+else
+    CHANNEL=149
+fi
+[ -n "$CHANNEL" ] || CHANNEL=149
 
 SSID=${SSID:-}
 if [ -z "$SSID" ]; then

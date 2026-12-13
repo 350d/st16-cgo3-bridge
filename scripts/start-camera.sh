@@ -4,7 +4,9 @@ set -eu
 
 . /etc/cgo3-bridge/config
 
-exec /usr/bin/python3 /usr/local/lib/cgo3-bridge/cgo3_emulator.py \
+# -u is required: without it python buffers stdout when systemd redirects to a
+# file, so the log stays empty and every failure looks like silence.
+exec /usr/bin/python3 -u /usr/local/lib/cgo3-bridge/cgo3_emulator.py \
     --source "$SOURCE" \
     --ip "$IP" \
     --bind 0.0.0.0 \

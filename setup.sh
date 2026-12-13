@@ -55,9 +55,11 @@ for d in "${CGO3_ROOT:-}/usr/local/share/openhd" "${CGO3_ROOT:-}/etc/openhd"; do
 done
 SYSFS=${SYSFS_ROOT:-/sys}
 DRY=${DRY_RUN:-0}
-DIAGNOSE=0
-ENABLE_ONBOARD=0
-UPDATE=0
+# Also accepted from the environment, so --update can re-run this file with the
+# same intent without having to re-pass the flags on the command line.
+DIAGNOSE=${DIAGNOSE:-0}
+ENABLE_ONBOARD=${ENABLE_ONBOARD:-0}
+UPDATE=${UPDATE:-0}
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 say() { printf '\n== %s\n' "$*"; }
@@ -117,8 +119,20 @@ PY
     rm -f "$TMP"
     chmod +x "$DEST.new"/*.sh 2>/dev/null || true
     echo "  fetched the latest main into $DEST.new"
-    echo "  re-running the fresh setup.sh without --update"
+    echo "  re-running the fresh setup.sh on the same task"
     cd "$DEST.new"
+    # Pass the already-parsed switches explicitly: "$@" no longer contains them
+    # because the option loop consumed every flag.
+    set --
+    [ "$DIAGNOSE" = 1 ] && set -- "$@" --diagnose
+    [ "$ENABLE_ONBOARD" = 1 ] && set -- "$@" --enable-onboard-wifi
+    [ -n "$IFACE" ] && set -- "$@" --iface "$IFACE"
+    [ -n "$CHANNEL" ] && set -- "$@" --channel "$CHANNEL"
+    [ -n "$COUNTRY" ] && set -- "$@" --country "$COUNTRY"
+    [ -n "$PASS" ] && set -- "$@" --password "$PASS"
+    [ -n "$HTTP_PORT" ] && set -- "$@" --http-port "$HTTP_PORT"
+    [ -n "$SOURCE" ] && set -- "$@" --source "$SOURCE"
+    [ "$TOUCH_OPENHD" = 0 ] && set -- "$@" --no-openhd
     exec sh ./setup.sh "$@"
 fi
 

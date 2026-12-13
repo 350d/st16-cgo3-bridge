@@ -473,6 +473,28 @@ if [ "$DIAGNOSE" = 1 ]; then
     else
         echo "    nstat not installed; use: ss -uan | head"
     fi
+    echo
+    echo "  all UDP sockets on this host (where does OpenHD send video?):"
+    if command -v ss >/dev/null 2>&1; then
+        ss -lunp 2>/dev/null | awk 'NR<=1 || /openhd|ohd|gst|ffmpeg|python3/' \
+            | sed 's/^/    /'
+        echo "  ports in use (UDP):"
+        ss -lun 2>/dev/null | awk '/^UNCONN/ {print $4}' \
+            | sed 's/.*://' | sort -n -u | tr '\n' ' ' | sed 's/^/    /'
+        echo
+    fi
+    echo "  OpenHD processes and their args:"
+    if command -v ps >/dev/null 2>&1; then
+        ps -eo pid,comm,args 2>/dev/null \
+            | grep -iE 'openhd|ohd_|qopenhd|wfb' | grep -v grep \
+            | cut -c1-160 | sed 's/^/    /' || echo "    (nothing matching openhd)"
+    fi
+    echo "  OpenHD services:"
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl list-units --type=service --no-pager --no-legend 2>/dev/null \
+            | grep -iE 'openhd|ohd|wifi|wfb' | awk '{print "    " $1 " " $3 " " $4}' \
+            || echo "    (none)"
+    fi
     echo "  camera service log (last lines):"
     if [ -s "${CGO3_ROOT:-}/var/log/cgo3-camera.log" ]; then
         tail -n 12 "${CGO3_ROOT:-}/var/log/cgo3-camera.log" | sed 's/^/    /'

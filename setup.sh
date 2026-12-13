@@ -704,12 +704,26 @@ if [ -n "$CHANNEL" ]; then
         echo "warning: channel $CHANNEL is not usable in country $COUNTRY"
         echo "         (the card or the regulatory domain forbids it)"
     fi
-elif [ "$(channel_enabled_5g 149)" = "blocked" ]; then
-    CHANNEL=$([ "$(channel_enabled_5g 36)" = "blocked" ] && echo 40 || echo 36)
-    echo "note: channel 149 is blocked in country $COUNTRY, using $CHANNEL instead"
-    echo "      the ST16 only needs a 5 GHz channel, not a specific one"
 else
-    CHANNEL=149
+    # In ETSI countries the firmware channel table often drops the upper band
+    # (149+) once the country is applied, and hostapd then dies right after
+    # "Continue interface setup after channel list update". The lower band is
+    # indoor-legal and always present, so start there for those countries.
+    case "$COUNTRY" in
+        AT|BE|BG|HR|CY|CZ|DK|EE|FI|FR|DE|GR|HU|IE|IT|LV|LT|LU|MT|NL|PL|PT|RO|SK|SI|ES|SE|GB|UK|CH|NO|IS|LI|TR|RU|UA)
+            CHANNEL=36
+            echo "note: $COUNTRY is an ETSI country, starting on channel 36"
+            echo "      (the 149+ band is often dropped by the card's firmware)"
+            ;;
+        *)
+            if [ "$(channel_enabled_5g 149)" = "blocked" ]; then
+                CHANNEL=$([ "$(channel_enabled_5g 36)" = "blocked" ] && echo 40 || echo 36)
+                echo "note: channel 149 is blocked in country $COUNTRY, using $CHANNEL instead"
+            else
+                CHANNEL=149
+            fi
+            ;;
+    esac
 fi
 [ -n "$CHANNEL" ] || CHANNEL=149
 

@@ -473,10 +473,12 @@ if [ "$DIAGNOSE" = 1 ]; then
     else
         echo "    nstat not installed; use: ss -uan | head"
     fi
-    echo "camera service log (last lines):" 2>/dev/null || true
-    if command -v journalctl >/dev/null 2>&1; then
+    echo "  camera service log (last lines):"
+    if [ -s "${CGO3_ROOT:-}/var/log/cgo3-camera.log" ]; then
+        tail -n 12 "${CGO3_ROOT:-}/var/log/cgo3-camera.log" | sed 's/^/    /'
+    elif command -v journalctl >/dev/null 2>&1; then
         journalctl -u cgo3-camera -n 12 --no-pager 2>/dev/null \
-            | sed 's/^/    /' || echo "    (no journal for cgo3-camera)"
+            | sed 's/^/    /' || echo "    (journald has no entries, check /var/log/cgo3-camera.log)"
     fi
     echo
     echo "=== installed files (paths must agree) ==="
@@ -861,6 +863,24 @@ Next steps on the ST16:
      RC sticks, arm/disarm and the 2.4 GHz telemetry keep working as before,
      because they never go through the camera Wi-Fi link.
 
-Logs:  journalctl -u cgo3-camera -f
-       journalctl -u cgo3-ap -f
+Logs (journald is empty on most OpenHD images, so these files are the source):
+  tail -f /var/log/cgo3-camera.log
+  tail -f /var/log/cgo3-ap.log
 EOF
+
+# Show why a unit died right away instead of leaving the operator with a bare
+# "failed" line and an empty journal.
+if [ "$DRY" != 1 ]; then
+    for pair in cgo3-ap:cgo3-ap cgo3-camera:cgo3-camera; do
+        unit=${pair%%:*}; log=/var/log/${pair##*:}.log
+        if [ "$(systemctl is-active "$unit" 2>/dev/null)" != "active" ]; then
+            say "$unit is not running, last log lines"
+            if [ -s "$log" ]; then
+                tail -n 15 "$log" | sed 's/^/  /'
+            else
+                echo "  (no log at $log yet)"
+                echo "  try: systemctl status $unit --no-pager"
+            fi
+        fi
+    done
+fi

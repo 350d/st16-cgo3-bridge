@@ -9,6 +9,8 @@ ExecStart=/usr/local/lib/cgo3-bridge/start-ap.sh
 Restart=always
 RestartSec=3
 User=root
+StandardOutput=append:/var/log/cgo3-ap.log
+StandardError=append:/var/log/cgo3-ap.log
 
 [Install]
 WantedBy=multi-user.target

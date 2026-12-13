@@ -10,6 +10,10 @@ Restart=always
 RestartSec=2
 # the emulator opens 554 and 8080, both privileged-enough to need root
 User=root
+# OpenHD images often ship journald with no persistent journal, so keep a plain
+# file the operator can read without systemd's help.
+StandardOutput=append:/var/log/cgo3-camera.log
+StandardError=append:/var/log/cgo3-camera.log
 
 [Install]
 WantedBy=multi-user.target

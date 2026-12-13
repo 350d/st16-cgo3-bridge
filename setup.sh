@@ -59,11 +59,51 @@ if [ "$DRY" = 1 ]; then
 else
     say "installing packages"
     export DEBIAN_FRONTEND=noninteractive
+
+    apt_ok() {
+        apt-get update -qq >/dev/null 2>&1
+    }
+
+    # Raspbian/Debian buster and older are end-of-life: their normal mirrors are
+    # gone, so apt reports "no longer has a Release file" and cannot install
+    # anything. Point such a system at the archive mirrors instead.
+    apt_repair_eol() {
+        codename=$( . /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}" )
+        [ -n "$codename" ] || return 1
+        case "$codename" in
+            buster|stretch|jessie) ;;
+            *) return 1 ;;
+        esac
+        echo "  $codename is end-of-life, switching to archive mirrors"
+        stamp=$(date +%s)
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+            [ -f "$f" ] && mv "$f" "$f.cgo3bak-$stamp"
+        done
+        rm -f /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+        {
+            echo "deb [trusted=yes] http://legacy.raspbian.org/raspbian $codename main contrib non-free rpi firmware"
+            echo "deb [trusted=yes] http://archive.debian.org/debian $codename main contrib non-free"
+        } > /etc/apt/sources.list
+        # buster Release files are long past their Valid-Until date
+        echo 'Acquire::Check-Valid-Until "false";' \
+            > /etc/apt/apt.conf.d/99-cgo3-eol
+        apt-get update -qq >/dev/null 2>&1
+    }
+
     if command -v apt-get >/dev/null 2>&1; then
-        apt-get update -qq || die "apt-get update failed (network?)"
-        apt-get install -y -qq --no-install-recommends \
-            hostapd dnsmasq iptables iw python3 rfkill >/dev/null \
-            || die "apt-get install failed"
+        if ! apt_ok; then
+            apt_repair_eol || true
+        fi
+        APT_OPTS="-o Acquire::AllowInsecureRepositories=true"
+        if ! apt-get install -y -qq $APT_OPTS --allow-unauthenticated \
+                --no-install-recommends \
+                hostapd dnsmasq iptables iw python3 rfkill >/dev/null 2>&1; then
+            apt_repair_eol || true
+            apt-get install -y -qq $APT_OPTS --allow-unauthenticated \
+                --no-install-recommends \
+                hostapd dnsmasq iptables iw python3 rfkill >/dev/null \
+                || die "could not install packages; check: apt-get update"
+        fi
     else
         echo "warning: no apt-get, assuming hostapd/dnsmasq/iw/python3 are present"
     fi

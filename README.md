@@ -117,8 +117,8 @@ sudo ./setup.sh
 ```
 
 Options: `--iface wlan1`, `--channel 36`, `--country US`, `--password ...`,
-`--http-port 8080`, `--source rtp:5600`, `--no-openhd`, `--enable-onboard-wifi`,
-`--no-placeholder`, `--update`, `--offline`, `--diagnose`.
+`--http-port 80`, `--source rtp:5010`, `--no-openhd`, `--enable-onboard-wifi`,
+`--update`, `--offline`, `--diagnose`.
 
 The default country is `US`, which matches RubyFPV's permissive 5 GHz limits and
 leaves the monitor-mode link alone. `--country 00` (the world domain) is also
@@ -129,93 +129,13 @@ marks 5 GHz channels as no-IR.
 The installer is idempotent: re-running it picks up a new card or channel
 without duplicating anything.
 
-## When there is no video
-
-The ST16 keeps the last decoded picture forever when the feed stops, so a
-dropped link, a stopped air unit and a working camera all look the same: a
-frozen frame. Instead of showing that, the emulator plays a short generated
-clip that says what is missing and what to do about it.
-
-The screen is 960×540 by default and switches to the camera's own resolution as
-soon as the first real SPS arrives, because the ST16 decoder dislikes a size
-change in the middle of a session. That learned size is remembered in
-`/var/cache/cgo3-bridge/stream-size`, so after a reboot the first screen already
-matches the camera and the switch is seamless.
-
-### States
-
-| Situation | Title | Footer hint |
-| --- | --- | --- |
-| nothing on the listened ports | `WAITING FOR VIDEO` | start the air unit |
-| packets arrive, but no picture can be decoded | `WAITING FOR VIDEO` | check the stack / packet layout |
-| video worked, then went silent | `LINK LOST` | how many seconds ago it stopped |
-| configured file missing or unreadable | `NO VIDEO SOURCE` | fix the source |
-| real video starts again | placeholder stops, camera feed replaces it | – |
-| video stops again | placeholder returns after ~3 s of silence | – |
-
-Every screen carries live diagnostics, so the state can be read off the ST16
-without SSH:
-
-| Line | Meaning |
-| --- | --- |
-| `IP 192.168.42.1  WL0 192.168.42.1 WL1 10.0.0.7` | address advertised to the ST16, then the actual addresses |
-| `UNIT OPENHD 2.7.0  DEBIAN BOOKWORM` | detected stack with version, and the OS |
-| `BRIDGE CGO3_EMU_1.0.0  BOARD PI ZERO 2 W` | emulator version and the board model |
-| `UPTIME 00:12:44  RX 182340 PKT  1.2 GB` | time since boot and datagrams received on the video ports |
-| `FRAMES 7412  RTSP 1  PORT 5600` | frames published, connected RTSP sessions, active port |
-| `NO PACKETS FOR 12s ON UDP 5600` | how long the last working port has been quiet |
-
-Stack detection reads the version files OpenHD and RubyFPV keep on disk, and
-falls back to `STANDALONE` when neither is installed. Nothing is guessed from a
-process name, so a unit that is present but stopped is still reported.
-
-### Example
-
-```
-             WAITING FOR VIDEO
-  IP 192.168.42.1  WL0 192.168.42.1
-  UNIT RUBYFPV 11.7  DEBIAN BUSTER
-  BRIDGE CGO3_EMU_1.0.0  BOARD PI ZERO 2 W
-  UPTIME 00:03:12  RX 0 PKT  0 B
-  FRAMES 0  RTSP 1  PORT -
-  LAST PACKET NEVER
-   START THE CAMERA OR AIR UNIT
-```
-
-An orange band slides across the picture so a live bridge is never mistaken for
-a frozen decoder.
-
-### Why the clip is generated and not a video file
-
-The text has to name the real IPs, versions and counters, which a fixed file
-cannot do, and shipping a clip would add megabytes to a repository that installs
-over a slow link. Instead the frames are drawn as raw RGB with a built-in 5×7
-bitmap font and encoded with `libx264`.
-
-Two things keep that cheap:
-
-* **No `drawtext`.** Stock ffmpeg builds can lack the filter: it needs
-  `libfreetype` and, since ffmpeg 7, also `libharfbuzz`, and Debian shipped
-  builds where it was silently dropped. A built-in font works on every build.
-* **No temporary file.** Writing raw frames to disk meant about 186 MB of SD
-  card traffic for one six second clip, which is what made the first version feel
-  slow on a Pi Zero. Frames now stream into `ffmpeg` through a pipe, the text is
-  painted with slice assignments instead of a per-pixel loop, and the encoded
-  result is cached in `/var/cache/cgo3-bridge`, so a repeat is a single file
-  read.
-
-Building happens in a worker thread with no blocking waits, so camera video
-arriving at the same moment is never delayed. If `ffmpeg` is missing entirely the
-screen is skipped and a note is logged. Turn the whole feature off with
-`--no-placeholder` or `PLACEHOLDER=0` in `/etc/cgo3-bridge/config`.
-
 ## Services
 
 Four systemd units, all enabled at boot:
 
 | Unit | Purpose |
 | --- | --- |
-| `cgo3-net` | puts `192.168.42.1/24` on the AP card, redirects `:80` to the CGI port when needed |
+| `cgo3-net` | puts `192.168.42.1/24` on the AP card; redirects `:80` only when the CGI must use `8080` |
 | `cgo3-ap` | hostapd, 5 GHz AP named `CGO3P_<last 6 MAC digits>` |
 | `cgo3-dhcp` | dnsmasq, hands the ST16 an address in `192.168.42.0/24` |
 | `cgo3-camera` | the emulator: RTSP `:554` and the CGI API |
@@ -239,16 +159,14 @@ journalctl -u cgo3-camera -f
 ## OpenHD and RubyFPV side
 
 The installer rewrites `NW_MANUAL_FORWARDING_IPS=192.168.42.1` in
-`/boot/openhd/hardware.conf` (backup at `hardware.conf.bak-cgo3`). Older builds
-always use UDP 5600; newer ones may also mirror to 5800, so the emulator listens
-on both by default and follows whichever starts carrying video.
+`/boot/openhd/hardware.conf` (backup at `hardware.conf.bak-cgo3`). OpenHD
+forwards on UDP 5600; the installer selects `rtp:5600` on OpenHD images.
 
 RubyFPV forwards on UDP 5010 and lets the operator pick RTP or raw H.264 in its
-menu. The emulator therefore binds `udp/5010,5600,5800`, detects the packet
-layout from the first datagram, and locks onto the port that actually produces
-frames, so neither stack needs to be configured or selected by hand. Each port
-keeps its own fragment buffer, so stray traffic on an unused port can never
-corrupt the feed that is being decoded.
+menu. On RubyFPV images the installer selects `rtp:5010`; the emulator still
+detects RTP versus raw Annex-B on that single configured port. There is no port
+scanning: use `--source rtp:PORT` or `--source udp:PORT` if the stack is
+configured for a different port.
 
 If OpenHD runs in a Docker container or under a different user, forward the
 video yourself:
@@ -267,24 +185,16 @@ curl 'http://127.0.0.1:8080/cgi-bin/cgi?CMD=INDEX_PAGE'
 ```
 
 `ffplay` and `ffprobe` are the reference: if they decode the stream cleanly, the
-emulator side is correct.
-
-To see the waiting screen on purpose, start the emulator and point a player at
-it before any camera exists:
-
-```sh
-python3 cgo3_emulator.py --source rtp:5600 --ip 127.0.0.1 \
-    --bind 127.0.0.1 --http-port 8080 --rtsp-port 8554
-ffplay -rtsp_transport udp rtsp://127.0.0.1:8554/live
-```
+emulator side is correct. The emulator sends only live RTP frames; there is no
+generated waiting screen, so a player shows nothing until the upstream feed is
+present.
 
 ## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
-| ST16 shows a black camera window | `journalctl -u cgo3-camera`, then the placeholder text on the ST16 |
-| `LINK LOST` keeps appearing | the air unit stopped forwarding; check the OpenHD/RubyFPV side |
-| placeholder never appears | `PLACEHOLDER=0` in `/etc/cgo3-bridge/config`, or `ffmpeg` missing |
+| ST16 shows a black camera window | check the air unit feed port and `/var/log/cgo3-camera.log`; the ST16 waits up to 3 s for RTP packets after PLAY |
+| the camera says "Camera initialization error" | the CGI must answer on `:80`; reinstall so `HTTP_PORT=80` (or check the `:80` redirect when `HTTP_PORT=8080`) |
 | app complains about the model | bind the `CGO3P_...` SSID and select C-GO3-Pro |
 | no 5 GHz AP | `sudo ./setup.sh --diagnose`, the card must be 5 GHz and AP capable |
 | **the station reboots when a card is picked in the OpenHD UI** | see below |

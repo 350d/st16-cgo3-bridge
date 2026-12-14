@@ -12,7 +12,6 @@
 #   sudo ./setup.sh --enable-onboard-wifi  # undo dtoverlay=disable-wifi, reboot
 #   sudo ./setup.sh --update         # re-download this repo from GitHub, then run
 #   sudo ./setup.sh --test-video     # replay a generated clip, no air unit needed
-#   sudo ./setup.sh --no-placeholder # disable the "waiting for video" screen
 #   sudo ./setup.sh --diagnose       # only print what was detected, change nothing
 set -eu
 
@@ -27,7 +26,6 @@ PASS=${PASS:-1234567890}
 HTTP_PORT=${HTTP_PORT:-}
 SOURCE=${SOURCE:-}
 FPS=${FPS:-30}
-PLACEHOLDER=${PLACEHOLDER:-1}
 TOUCH_OPENHD=${TOUCH_OPENHD:-1}
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -73,10 +71,12 @@ for d in "${CGO3_ROOT:-}/home/pi/ruby" "${CGO3_ROOT:-}/root/ruby" \
     fi
 done
 SYSFS=${SYSFS_ROOT:-/sys}
-# RubyFPV forwards on 5010, OpenHD on 5600/5800. Listening on all three by
-# default means the bridge finds a working feed without the operator having to
-# know which stack is in use.
-SOURCE_DEFAULT="rtp:5010,5600,5800"
+# RubyFPV forwards on 5010, OpenHD on 5600. Exactly one port is used.
+if [ -n "$RUBY_DIR" ]; then
+    SOURCE_DEFAULT="rtp:5010"
+else
+    SOURCE_DEFAULT="rtp:5600"
+fi
 DRY=${DRY_RUN:-0}
 # Also accepted from the environment, so --update can re-run this file with the
 # same intent without having to re-pass the flags on the command line.
@@ -117,13 +117,12 @@ while [ $# -gt 0 ]; do
         --password)  PASS=$2; shift 2 ;;
         --http-port) HTTP_PORT=$2; shift 2 ;;
         --source)    SOURCE=$2; shift 2 ;;
-        --no-placeholder) PLACEHOLDER=0; PLACEHOLDER_SET=1; shift ;;
         --no-openhd) TOUCH_OPENHD=0; shift ;;
         --enable-onboard-wifi) ENABLE_ONBOARD=1; shift ;;
         --test-video) TEST_VIDEO=1; shift ;;
         --update)    UPDATE=1; shift ;;
         --diagnose)  DIAGNOSE=1; shift ;;
-        -h|--help)   sed -n '2,17p' "$0"; exit 0 ;;
+        -h|--help)   sed -n '2,16p' "$0"; exit 0 ;;
         *)           die "unknown option $1" ;;
     esac
 done
@@ -619,12 +618,12 @@ if [ "$DIAGNOSE" = 1 ]; then
         echo "  lsusb not installed"
     fi
     echo
-    echo "=== video source (does anything arrive on 5010/5600/5800?) ==="
+    echo "=== video source (does anything arrive on the configured port?) ==="
     echo "  listening sockets:"
     if command -v ss >/dev/null 2>&1; then
-        ss -lunp 2>/dev/null | awk 'NR==1 || /:5010|:5600|:5800|:554 |:8080/ {print "    " $0}'
+        ss -lunp 2>/dev/null | awk 'NR==1 || /:5010|:5600|:554 |:80 |:8080/ {print "    " $0}'
     elif command -v netstat >/dev/null 2>&1; then
-        netstat -lunp 2>/dev/null | awk 'NR==1 || /:5010|:5600|:5800/ {print "    " $0}'
+        netstat -lunp 2>/dev/null | awk 'NR==1 || /:5010|:5600|:554 |:80 |:8080/ {print "    " $0}'
     else
         echo "    (neither ss nor netstat available)"
     fi
@@ -969,12 +968,10 @@ fi
 PREV_COUNTRY=
 PREV_CHANNEL=
 PREV_SOURCE=
-PREV_PLACEHOLDER=
 if [ -f "$ETC/config" ]; then
     PREV_COUNTRY=$(sed -n 's/^COUNTRY=//p' "$ETC/config" 2>/dev/null | head -1)
     PREV_CHANNEL=$(sed -n 's/^CHANNEL=//p' "$ETC/config" 2>/dev/null | head -1)
     PREV_SOURCE=$(sed -n 's/^SOURCE=//p' "$ETC/config" 2>/dev/null | head -1)
-    PREV_PLACEHOLDER=$(sed -n 's/^PLACEHOLDER=//p' "$ETC/config" 2>/dev/null | head -1)
 fi
 
 [ -n "$COUNTRY" ] || COUNTRY=${PREV_COUNTRY:-US}
@@ -989,21 +986,17 @@ if [ "$AP_COUNTRY" = "00" ]; then
     AP_COUNTRY=US
 fi
 
-# A disabled waiting screen must stay disabled across re-runs, otherwise a
-# routine installer run silently brings back a screen the operator turned off.
-if [ -z "${PLACEHOLDER_SET:-}" ] && [ -n "$PREV_PLACEHOLDER" ]; then
-    PLACEHOLDER=$PREV_PLACEHOLDER
-fi
-
-# The video source is stack-specific: RubyFPV forwards on 5010, some OpenHD
-# builds use 5600, a test clip is a file. A fixed default would silently
-# override the operator's choice on every re-run, so keep whatever is installed.
+# The video source is stack-specific: RubyFPV forwards on 5010, OpenHD on
+# 5600, a test clip is a file. Keep a previously installed single-port source,
+# but drop old comma-separated multi-port values since only one port is used.
 if [ -z "$SOURCE" ]; then
     if [ "$TEST_VIDEO" = 1 ]; then
         # --test-video sets its own SOURCE below, never inherit a stale one.
         SOURCE=$SOURCE_DEFAULT
+    elif [ -n "$PREV_SOURCE" ] && [ "${PREV_SOURCE#*,}" = "$PREV_SOURCE" ]; then
+        SOURCE=$PREV_SOURCE
     else
-        SOURCE=${PREV_SOURCE:-$SOURCE_DEFAULT}
+        SOURCE=$SOURCE_DEFAULT
     fi
 fi
 
@@ -1069,10 +1062,28 @@ if [ -z "$SSID" ]; then
 fi
 
 if [ -z "$HTTP_PORT" ]; then
-    # The stock camera answers on :80, and OpenHD's web UI usually holds :80 on
-    # this same host. Always bind the CGI to 8080 and redirect :80 for traffic
-    # arriving on the AP card, so the two never fight over one port.
-    HTTP_PORT=8080
+    # The stock camera answers on :80, and the ST16 binds through it. Use :80
+    # directly when nothing else owns it; fall back to 8080 with a redirect
+    # only when OpenHD's web UI is already listening there.
+    port80_busy=0
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | awk 'NR > 1 {print $4}' \
+            | grep -Eq '(:|\\.)80$' && port80_busy=1
+    fi
+    if [ "$port80_busy" = 0 ] && command -v netstat >/dev/null 2>&1; then
+        netstat -ltn 2>/dev/null | awk 'NR > 2 {print $4}' \
+            | grep -Eq '(:|\\.)80$' && port80_busy=1
+    fi
+    if [ -z "$(command -v ss 2>/dev/null)$(command -v netstat 2>/dev/null)" ] \
+            && [ -z "$RUBY_DIR" ] \
+            && { [ -n "$OPENHD_EVO_DIR" ] || [ -f "$HARDWARE_CONF" ]; }; then
+        port80_busy=1
+    fi
+    if [ "$port80_busy" = 1 ]; then
+        HTTP_PORT=8080
+    else
+        HTTP_PORT=80
+    fi
 fi
 if [ "$HTTP_PORT" = 80 ]; then
     REDIRECT=0
@@ -1089,7 +1100,7 @@ fi
 echo "  5 GHz     : channel $CHANNEL, country $COUNTRY$AP_NOTE"
 echo "  address   : 192.168.42.1"
 echo "  cgi port  : $HTTP_PORT$([ "$REDIRECT" = 1 ] && echo ' (redirect from :80)')"
-echo "  video in  : $SOURCE"
+echo "  video in  : $SOURCE (single port)"
 
 # --------------------------------------------------------------------------- #
 # 3. keep the OS network managers away from the AP card
@@ -1139,7 +1150,6 @@ REDIRECT=$REDIRECT
 RTSP_PORT=554
 SOURCE=$SOURCE
 FPS=$FPS
-PLACEHOLDER=$PLACEHOLDER
 EOF
 chmod 600 "$ETC/config"
 
@@ -1164,10 +1174,6 @@ log-dhcp
 EOF
 
 install -m 755 "$HERE/cgo3_emulator.py" "$LIB/cgo3_emulator.py"
-# The waiting screen caches its encoded clip here; the emulator creates the
-# directory itself, but doing it now means the first render after boot does not
-# have to.
-install -d -m 755 /var/cache/cgo3-bridge
 for s in net-up.sh net-down.sh start-camera.sh start-ap.sh start-dhcp.sh \
          make-test-clip.sh; do
     install -m 755 "$HERE/scripts/$s" "$LIB/$s"
@@ -1237,7 +1243,7 @@ note: this looks like OpenHD Evo - no hardware.conf, settings in $OPENHD_EVO_DIR
           ffmpeg -i rtp://127.0.0.1:5600 -c copy -f rtp rtp://192.168.42.1:5600
 
       In the OpenHD web UI enable the wifi hotspot / local network, or set
-      NW_MANUAL_FORWARDING_IPS there; the emulator listens on 5600 and 5800.
+      NW_MANUAL_FORWARDING_IPS there; the emulator listens on one configured port.
 EOF
     else
         echo "note: $HARDWARE_CONF not found, so OpenHD was not reconfigured."
@@ -1351,18 +1357,18 @@ if [ "$DRY" != 1 ]; then
     sleep 3
     say "is video arriving from the FPV stack?"
     log=/var/log/cgo3-camera.log
-    if [ -s "$log" ] && grep -q 'video is now arriving' "$log"; then
-        echo "  yes: $(grep 'video is now arriving' "$log" | tail -1)"
+    if [ -s "$log" ] && grep -q '\[rtsp\] PLAY' "$log"; then
+        echo "  yes: $(grep '\[rtsp\] PLAY' "$log" | tail -1)"
     elif [ -s "$log" ]; then
-        echo "  not yet - nothing has arrived on the video ports."
+        echo "  not yet - nothing has arrived on the configured video port."
         if command -v ss >/dev/null 2>&1; then
             echo "  sockets on this host:"
-            ss -lunp 2>/dev/null | awk '/:5010|:5600|:5800/ {print "    " $0}'
+            ss -lunp 2>/dev/null | awk '/:5010|:5600/ {print "    " $0}'
         fi
         cat <<EOF
   The FPV stack (RubyFPV or OpenHD) is either not feeding this host or is
   using another port. Find its stream, then point the emulator at it:
-      ss -lunp | grep -E '5010|5600|5800|OVD|rtsp'
+      ss -lunp | grep -E '5010|5600|OVD|rtsp'
   If it keeps video on a different port, re-run with the real one:
       sudo bash /opt/cgo3-bridge-src/setup.sh --source rtp:PORT
 EOF

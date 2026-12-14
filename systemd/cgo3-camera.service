@@ -8,7 +8,7 @@ Type=simple
 ExecStart=/usr/local/lib/cgo3-bridge/start-camera.sh
 Restart=always
 RestartSec=2
-# the emulator opens 554 and 8080, both privileged-enough to need root
+# the emulator opens RTSP 554 and the HTTP CGI port, so it needs root
 User=root
 # OpenHD images often ship journald with no persistent journal, so keep a plain
 # file the operator can read without systemd's help.

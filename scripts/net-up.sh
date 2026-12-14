@@ -1,7 +1,6 @@
 #!/bin/sh
-# Assign the camera address to the access-point interface and make sure the
-# ST16 reaches the emulator CGI on port 8080 while OpenHD keeps the real :80
-# for its own web UI.
+# Assign the camera address to the access-point interface and configure the
+# optional :80 -> HTTP_PORT redirect when the CGI could not bind port 80.
 set -eu
 
 . /etc/cgo3-bridge/config

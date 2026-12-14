@@ -1260,13 +1260,34 @@ install -d "$SYSD"
 if [ "$DRY" = 1 ]; then
     echo "  (dry run, not touching systemd)"
 else
+    # On failure show the service's own log line (systemd redirects stdout/stderr
+    # of the bridge units there), so the error is visible without asking the
+    # operator to dig through journalctl first.
+    net_log() {
+        _l=/var/log/cgo3-net.log
+        case "$1" in
+            cgo3-ap*)     _l=/var/log/cgo3-ap.log ;;
+            cgo3-camera*) _l=/var/log/cgo3-camera.log ;;
+        esac
+        if [ -s "$_l" ]; then
+            tail -n 3 "$_l" | sed 's/^/  /' >&2
+        fi
+    }
+    start_unit() {
+        if ! systemctl restart "$1"; then
+            echo "error: $1 failed, last log lines:" >&2
+            net_log "$1"
+            echo "  full log: journalctl -u $1 or /var/log/cgo3-${1%.service}.log" >&2
+            die "$1 failed"
+        fi
+    }
     systemctl daemon-reload
     systemctl enable cgo3-net.service cgo3-ap.service cgo3-dhcp.service \
         cgo3-camera.service >/dev/null 2>&1 || true
-    systemctl restart cgo3-net.service || die "cgo3-net failed: journalctl -u cgo3-net"
-    systemctl restart cgo3-ap.service || die "cgo3-ap failed: journalctl -u cgo3-ap"
-    systemctl restart cgo3-dhcp.service || die "cgo3-dhcp failed: journalctl -u cgo3-dhcp"
-    systemctl restart cgo3-camera.service || die "cgo3-camera failed: journalctl -u cgo3-camera"
+    start_unit cgo3-net.service
+    start_unit cgo3-ap.service
+    start_unit cgo3-dhcp.service
+    start_unit cgo3-camera.service
     sleep 2
 fi
 say "status"

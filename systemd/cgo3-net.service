@@ -9,6 +9,8 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/lib/cgo3-bridge/net-up.sh
 ExecStop=-/usr/local/lib/cgo3-bridge/net-down.sh
+StandardOutput=append:/var/log/cgo3-net.log
+StandardError=append:/var/log/cgo3-net.log
 
 [Install]
 WantedBy=multi-user.target

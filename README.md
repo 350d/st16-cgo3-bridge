@@ -73,18 +73,26 @@ The installer refuses to continue and prints this guidance when no card fits.
 On the ground Pi, with the OpenHD card already working:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/install.sh | sudo sh
+wget -qO- https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/install.sh | sudo sh
 ```
 
-OpenHD images usually ship no `curl`. When that fails, use Python, which is
-always present because OpenHD itself needs it:
+`wget` is the primary downloader because a stock bullseye image ships it, while
+`curl` often has to be installed first. If the image has neither, the bootstrap
+installs `wget` itself before it tries to download anything; `curl` and
+`python3` remain as fallbacks, but a normal install uses neither.
+
+The bootstrap also installs a short command, so every run after this one is a
+single word instead of a path:
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/scripts/fetch.py | sudo python3 - --diagnose
+sudo cgo3-bridge                 # update, then a full install
+sudo cgo3-bridge --diagnose      # update, then only print what was detected
+sudo cgo3-bridge --offline --diagnose   # same, without touching the network
 ```
 
-Both accept the same options, for example `... | sudo python3 - --enable-onboard-wifi`.
-Keep the arguments after the script, not after `sh`, or they are dropped.
+`--offline` reuses the copy already in `/opt/cgo3-bridge-src`, which is useful
+when the station is not online. All other options are passed straight through to
+`setup.sh`, so `sudo cgo3-bridge --channel 36` works the same way.
 
 or from a local checkout:
 
@@ -94,7 +102,7 @@ sudo ./setup.sh
 
 Options: `--iface wlan1`, `--channel 36`, `--country DE`, `--password ...`,
 `--http-port 8080`, `--source rtp:5600`, `--no-openhd`, `--enable-onboard-wifi`,
-`--no-placeholder`, `--update`, `--diagnose`.
+`--no-placeholder`, `--update`, `--offline`, `--diagnose`.
 
 The installer is idempotent: re-running it picks up a new card or channel
 without duplicating anything.

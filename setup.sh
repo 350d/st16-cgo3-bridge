@@ -126,45 +126,22 @@ done
 if [ "$UPDATE" = 1 ]; then
     say "updating the repository from GitHub"
     [ "$(id -u)" = 0 ] || die "--update needs sudo"
-    DEST=${CGO3_UPDATE_DIR:-/opt/cgo3-bridge-src}
-    URL=https://github.com/${REPO:-350d/st16-cgo3-bridge}/archive/refs/heads/${BRANCH:-main}.tar.gz
-    TMP=${TMPDIR:-/tmp}/cgo3-update.$$.tar.gz
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$URL" -o "$TMP" || curl -fsSLk "$URL" -o "$TMP" || true
+    # install.sh is the single downloader: it owns the wget/curl/python fallback
+    # chain and the clock fix. Duplicating that here is how the two copies drift
+    # apart, so hand the job over and let it re-run this setup.sh from the fresh
+    # tree.
+    if [ -f "$HERE/install.sh" ]; then
+        BOOTSTRAP=$HERE/install.sh
+    else
+        # A tree fetched by an older install may not have it; the copy in
+        # /usr/local/bin is installed by install.sh and is always current.
+        BOOTSTRAP=${CGO3_ROOT:-}/usr/local/bin/cgo3-bridge
     fi
-    if [ ! -s "$TMP" ] && command -v wget >/dev/null 2>&1; then
-        wget -qO "$TMP" "$URL" || wget --no-check-certificate -qO "$TMP" "$URL" || true
-    fi
-    if [ ! -s "$TMP" ] && command -v python3 >/dev/null 2>&1; then
-        python3 - "$URL" "$TMP" <<'PY' || true
-import ssl, sys
-from urllib.request import urlopen
-url, out = sys.argv[1], sys.argv[2]
-try:
-    data = urlopen(url, timeout=30).read()
-except Exception:
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    data = urlopen(url, timeout=30, context=ctx).read()
-open(out, "wb").write(data)
-PY
-    fi
-    if [ ! -s "$TMP" ]; then
-        rm -f "$TMP"
-        die "could not download $URL"
-    fi
-    rm -rf "$DEST.new"
-    mkdir -p "$DEST.new"
-    tar -xzf "$TMP" -C "$DEST.new" --strip-components=1 \
-        || { rm -rf "$DEST.new" "$TMP"; die "downloaded file is not a valid archive"; }
-    rm -f "$TMP"
-    chmod +x "$DEST.new"/*.sh 2>/dev/null || true
-    echo "  fetched the latest main into $DEST.new"
-    echo "  re-running the fresh setup.sh on the same task"
-    cd "$DEST.new"
-    # Pass the already-parsed switches explicitly: "$@" no longer contains them
-    # because the option loop consumed every flag.
+    [ -f "$BOOTSTRAP" ] \
+        || die "install.sh not found next to setup.sh; re-run the one-line install"
+
+    # setup.sh cannot pass --update back to itself or it would loop, so rebuild
+    # the intent from the values already parsed.
     set --
     [ "$DIAGNOSE" = 1 ] && set -- "$@" --diagnose
     [ "$ENABLE_ONBOARD" = 1 ] && set -- "$@" --enable-onboard-wifi
@@ -175,7 +152,8 @@ PY
     [ -n "$HTTP_PORT" ] && set -- "$@" --http-port "$HTTP_PORT"
     [ -n "$SOURCE" ] && set -- "$@" --source "$SOURCE"
     [ "$TOUCH_OPENHD" = 0 ] && set -- "$@" --no-openhd
-    exec sh ./setup.sh "$@"
+
+    exec sh "$BOOTSTRAP" "$@"
 fi
 
 if [ "$DRY" = 1 ] || [ "$DIAGNOSE" = 1 ]; then
@@ -1128,6 +1106,16 @@ done
 for u in cgo3-net.service cgo3-ap.service cgo3-dhcp.service cgo3-camera.service; do
     install -m 644 "$HERE/systemd/$u" "$SYSD/$u"
 done
+
+# A short command is the whole point of a comfortable reinstall: without it every
+# later run is "sudo bash /opt/cgo3-bridge-src/setup.sh --diagnose". install.sh
+# does this too, but a checkout run directly from the repo would otherwise
+# never get it.
+if [ -f "$HERE/install.sh" ]; then
+    install -d -m 755 "${CGO3_ROOT:-}/usr/local/bin"
+    install -m 755 "$HERE/install.sh" "${CGO3_ROOT:-}/usr/local/bin/cgo3-bridge"
+    echo "  installed the 'cgo3-bridge' command"
+fi
 fi
 
 # --------------------------------------------------------------------------- #

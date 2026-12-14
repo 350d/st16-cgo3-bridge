@@ -15,6 +15,10 @@
 #   sudo ./setup.sh --diagnose       # only print what was detected, change nothing
 set -eu
 
+# Start from a clean screen so a long install does not bury the first error.
+# Ignored when there is no terminal (piped output, CI, systemd).
+[ -t 1 ] && clear 2>/dev/null || true
+
 IFACE=${IFACE:-}
 CHANNEL=${CHANNEL:-}
 COUNTRY=${COUNTRY:-}

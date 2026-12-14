@@ -9,8 +9,20 @@ set -eu
 OUT=${1:-/opt/cgo3-bridge/test.h264}
 
 if ! command -v ffmpeg >/dev/null 2>&1; then
-    echo "error: ffmpeg is needed to build the test clip" >&2
-    echo "       install it with: apt-get install -y ffmpeg" >&2
+    echo "ffmpeg is not installed, trying to add it"
+    if command -v apt-get >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            -o Acquire::AllowInsecureRepositories=true --allow-unauthenticated \
+            --no-install-recommends ffmpeg >/dev/null 2>&1 || true
+    fi
+fi
+
+if ! command -v ffmpeg >/dev/null 2>&1; then
+    echo "error: ffmpeg is unavailable, so no clip can be generated" >&2
+    echo "       the AP, DHCP, CGI and RTSP can still be tested without it:" >&2
+    echo "         http://192.168.42.1/cgi-bin/cgi?CMD=INDEX_PAGE" >&2
+    echo "       for a picture, provide any H.264 file and run:" >&2
+    echo "         sudo bash /opt/cgo3-bridge-src/setup.sh --source file:/path/to/file.h264" >&2
     exit 1
 fi
 

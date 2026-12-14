@@ -1,8 +1,10 @@
 # st16-cgo3-bridge
 
 Makes a Raspberry Pi ground station masquerade as a Yuneec C-GO3+ camera so the
-**stock** ST16 `FlightMode.apk` shows the OpenHD video feed in its normal camera
-window. Nothing on the ST16 is modified, rooted or reflashed.
+**stock** ST16 `FlightMode.apk` shows the OpenHD or RubyFPV video feed in its
+normal camera window. Nothing on the ST16 is modified, rooted or reflashed.
+
+![Yuneec ST16 ground station](docs/st16-controller.jpg)
 
 ```
 OpenHD air unit ──► OpenHD ground Pi ──► RTSP 554 ──► ST16 stock UI
@@ -92,10 +94,90 @@ sudo ./setup.sh
 
 Options: `--iface wlan1`, `--channel 36`, `--country DE`, `--password ...`,
 `--http-port 8080`, `--source rtp:5600`, `--no-openhd`, `--enable-onboard-wifi`,
-`--update`, `--diagnose`.
+`--no-placeholder`, `--update`, `--diagnose`.
 
 The installer is idempotent: re-running it picks up a new card or channel
 without duplicating anything.
+
+## When there is no video
+
+The ST16 keeps the last decoded picture forever when the feed stops, so a
+dropped link, a stopped air unit and a working camera all look the same: a
+frozen frame. Instead of showing that, the emulator plays a short generated
+clip that says what is missing and what to do about it.
+
+The screen is 960×540 by default and switches to the camera's own resolution as
+soon as the first real SPS arrives, because the ST16 decoder dislikes a size
+change in the middle of a session. That learned size is remembered in
+`/var/cache/cgo3-bridge/stream-size`, so after a reboot the first screen already
+matches the camera and the switch is seamless.
+
+### States
+
+| Situation | Title | Footer hint |
+| --- | --- | --- |
+| nothing on the listened ports | `WAITING FOR VIDEO` | start the air unit |
+| packets arrive, but no picture can be decoded | `WAITING FOR VIDEO` | check the stack / packet layout |
+| video worked, then went silent | `LINK LOST` | how many seconds ago it stopped |
+| configured file missing or unreadable | `NO VIDEO SOURCE` | fix the source |
+| real video starts again | placeholder stops, camera feed replaces it | – |
+| video stops again | placeholder returns after ~3 s of silence | – |
+
+Every screen carries live diagnostics, so the state can be read off the ST16
+without SSH:
+
+| Line | Meaning |
+| --- | --- |
+| `IP 192.168.42.1  WL0 192.168.42.1 WL1 10.0.0.7` | address advertised to the ST16, then the actual addresses |
+| `UNIT OPENHD 2.7.0  DEBIAN BOOKWORM` | detected stack with version, and the OS |
+| `BRIDGE CGO3_EMU_1.0.0  BOARD PI ZERO 2 W` | emulator version and the board model |
+| `UPTIME 00:12:44  RX 182340 PKT  1.2 GB` | time since boot and datagrams received on the video ports |
+| `FRAMES 7412  RTSP 1  PORT 5600` | frames published, connected RTSP sessions, active port |
+| `NO PACKETS FOR 12s ON UDP 5600` | how long the last working port has been quiet |
+
+Stack detection reads the version files OpenHD and RubyFPV keep on disk, and
+falls back to `STANDALONE` when neither is installed. Nothing is guessed from a
+process name, so a unit that is present but stopped is still reported.
+
+### Example
+
+```
+             WAITING FOR VIDEO
+  IP 192.168.42.1  WL0 192.168.42.1
+  UNIT RUBYFPV 11.7  DEBIAN BUSTER
+  BRIDGE CGO3_EMU_1.0.0  BOARD PI ZERO 2 W
+  UPTIME 00:03:12  RX 0 PKT  0 B
+  FRAMES 0  RTSP 1  PORT -
+  LAST PACKET NEVER
+   START THE CAMERA OR AIR UNIT
+```
+
+An orange band slides across the picture so a live bridge is never mistaken for
+a frozen decoder.
+
+### Why the clip is generated and not a video file
+
+The text has to name the real IPs, versions and counters, which a fixed file
+cannot do, and shipping a clip would add megabytes to a repository that installs
+over a slow link. Instead the frames are drawn as raw RGB with a built-in 5×7
+bitmap font and encoded with `libx264`.
+
+Two things keep that cheap:
+
+* **No `drawtext`.** Stock ffmpeg builds can lack the filter: it needs
+  `libfreetype` and, since ffmpeg 7, also `libharfbuzz`, and Debian shipped
+  builds where it was silently dropped. A built-in font works on every build.
+* **No temporary file.** Writing raw frames to disk meant about 186 MB of SD
+  card traffic for one six second clip, which is what made the first version feel
+  slow on a Pi Zero. Frames now stream into `ffmpeg` through a pipe, the text is
+  painted with slice assignments instead of a per-pixel loop, and the encoded
+  result is cached in `/var/cache/cgo3-bridge`, so a repeat is a single file
+  read.
+
+Building happens in a worker thread with no blocking waits, so camera video
+arriving at the same moment is never delayed. If `ffmpeg` is missing entirely the
+screen is skipped and a note is logged. Turn the whole feature off with
+`--no-placeholder` or `PLACEHOLDER=0` in `/etc/cgo3-bridge/config`.
 
 ## Services
 
@@ -124,13 +206,19 @@ journalctl -u cgo3-camera -f
 3. The camera window now shows the OpenHD feed. Sticks, arming and telemetry
    behave exactly as before.
 
-## OpenHD side
+## OpenHD and RubyFPV side
 
 The installer rewrites `NW_MANUAL_FORWARDING_IPS=192.168.42.1` in
 `/boot/openhd/hardware.conf` (backup at `hardware.conf.bak-cgo3`). Older builds
 always use UDP 5600; newer ones may also mirror to 5800, so the emulator listens
-on both by default (`--source rtp:5600,5800`) and follows whichever starts
-carrying video.
+on both by default and follows whichever starts carrying video.
+
+RubyFPV forwards on UDP 5010 and lets the operator pick RTP or raw H.264 in its
+menu. The emulator therefore binds `udp/5010,5600,5800`, detects the packet
+layout from the first datagram, and locks onto the port that actually produces
+frames, so neither stack needs to be configured or selected by hand. Each port
+keeps its own fragment buffer, so stray traffic on an unused port can never
+corrupt the feed that is being decoded.
 
 If OpenHD runs in a Docker container or under a different user, forward the
 video yourself:
@@ -150,3 +238,68 @@ curl 'http://127.0.0.1:8080/cgi-bin/cgi?CMD=INDEX_PAGE'
 
 `ffplay` and `ffprobe` are the reference: if they decode the stream cleanly, the
 emulator side is correct.
+
+To see the waiting screen on purpose, start the emulator and point a player at
+it before any camera exists:
+
+```sh
+python3 cgo3_emulator.py --source rtp:5600 --ip 127.0.0.1 \
+    --bind 127.0.0.1 --http-port 8080 --rtsp-port 8554
+ffplay -rtsp_transport udp rtsp://127.0.0.1:8554/live
+```
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| ST16 shows a black camera window | `journalctl -u cgo3-camera`, then the placeholder text on the ST16 |
+| `LINK LOST` keeps appearing | the air unit stopped forwarding; check the OpenHD/RubyFPV side |
+| placeholder never appears | `PLACEHOLDER=0` in `/etc/cgo3-bridge/config`, or `ffmpeg` missing |
+| app complains about the model | bind the `CGO3P_...` SSID and select C-GO3-Pro |
+| no 5 GHz AP | `sudo ./setup.sh --diagnose`, the card must be 5 GHz and AP capable |
+| **the station reboots when a card is picked in the OpenHD UI** | see below |
+
+### The station reboots when a Wi-Fi card is selected in the OpenHD UI
+
+A radio cannot be in monitor mode for OpenHD's wifibroadcast and in AP mode for
+this bridge at the same time. When the card that carries `CGO3P_...` is chosen
+in the OpenHD UI, OpenHD reconfigures it, `hostapd` dies, systemd restarts it
+after 3 seconds, it forces AP mode back, and the two keep flipping the interface.
+On an out-of-tree driver such as the RTL8812AU those rapid mode changes can take
+the driver down hard enough to reset the whole board, so the reboot looks like a
+crash rather than a settings problem.
+
+`start-ap.sh` now checks before it touches the radio: if OpenHD lists the
+interface in `wifi_wb_link_cards` / `WIFI_WB_LINK_CARDS` or as its own hotspot
+card, the bridge stays off that card and logs why instead of fighting for it. It
+polls every 15 seconds and starts the AP as soon as OpenHD releases the card.
+
+The real fix is to give each card one job:
+
+```sh
+sudo ./setup.sh --diagnose
+```
+
+prints a `conflict check` section naming every settings file that mentions the
+AP card, plus a `why did the unit reboot?` section with `vcgencmd get_throttled`,
+kernel power messages and any panic left in the previous boot log. That is what
+separates a sagging 5 V rail from a driver crash.
+
+Then assign the cards explicitly. Newer OpenHD (Evo) keeps its settings in the
+web UI under `/usr/local/share/openhd`; older builds use `hardware.conf`:
+
+```ini
+[wifi]
+WIFI_ENABLE_AUTODETECT=false
+WIFI_WB_LINK_CARDS=<the card in monitor mode only>
+WIFI_WIFI_HOTSPOT_CARD=
+```
+
+Reboot after the change. `openhd --clean-start` wipes persisted settings if a
+stale card name keeps coming back.
+
+If `get_throttled` reports `0x10000` (under-voltage since boot), the problem is
+electrical, not software: a bus-powered 5 GHz dongle can draw more than the Pi's
+USB port supplies, and the rail dips the moment it starts to transmit. Use a
+powered hub or a 5 V / 3 A supply before looking at the configuration again.
+

@@ -13,4 +13,5 @@ exec /usr/bin/python3 -u /usr/local/lib/cgo3-bridge/cgo3_emulator.py \
     --http-port "$HTTP_PORT" \
     --rtsp-port "$RTSP_PORT" \
     --fps "$FPS" \
+    $( [ "${PLACEHOLDER:-1}" = "0" ] && echo --no-placeholder ) \
     --quiet

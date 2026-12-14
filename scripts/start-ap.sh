@@ -27,6 +27,61 @@ prepare() {
     fi
 }
 
+# OpenHD and this access point cannot share one radio: OpenHD needs the card in
+# monitor mode for wifibroadcast, hostapd needs it in AP mode. When the operator
+# picks this card in the OpenHD UI, OpenHD reconfigures it underneath hostapd.
+# hostapd then dies, systemd restarts it after 3 s, it forces __ap again, and
+# the two keep flipping the interface. On an out-of-tree RTL8812AU those rapid
+# mode changes can take the driver down hard enough to reset the whole Pi, which
+# is exactly what "the station reboots when I select the USB card" looks like.
+#
+# So rather than fight for the card, yield: if OpenHD lists it, stay out of the
+# way and retry slowly. Each retry is cheap and logged, and nothing touches the
+# radio while OpenHD owns it.
+ohd_claims_card() {
+    # Hardware.conf of the pre-Evo builds.
+    for conf in /boot/openhd/hardware.conf /boot/firmware/openhd/hardware.conf \
+                /etc/openhd/hardware.conf /usr/local/etc/openhd/hardware.conf; do
+        [ -f "$conf" ] || continue
+        # Only the wifibroadcast list matters. The hotspot key means OpenHD
+        # itself wants to run the AP here, which also excludes us.
+        if sed -n 's/^WIFI_WB_LINK_CARDS=//p; s/^WIFI_WIFI_HOTSPOT_CARD=//p' "$conf" \
+                2>/dev/null | tr ',; ' '\n\n\n' | grep -qx "$IFACE"; then
+            return 0
+        fi
+    done
+    # Evo and newer keep the same values in JSON under these directories.
+    for dir in /usr/local/share/openhd /usr/local/share/OpenHD/SysUtils \
+               /etc/openhd; do
+        [ -d "$dir" ] || continue
+        for f in "$dir"/*.json; do
+            [ -f "$f" ] || continue
+            if sed -n 's/.*"wifi_wb_link_cards"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p; s/.*"wifi_hotspot_card"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+                    "$f" 2>/dev/null | tr ',; ' '\n\n\n' | grep -qx "$IFACE"; then
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Yielding is not the same as giving up: OpenHD may drop the card again when the
+# operator changes the setting back, so keep polling, just never touch the radio
+# while it is claimed.
+wait_while_claimed() {
+    [ -d "/sys/class/net/$IFACE" ] || return 0
+    if ! ohd_claims_card; then
+        return 0
+    fi
+    printf 'cgo3-ap: %s is claimed by OpenHD, leaving it alone\n' "$IFACE"
+    printf 'cgo3-ap: the camera AP is down until OpenHD releases %s\n' "$IFACE"
+    printf 'cgo3-ap: pick the OTHER card for wifibroadcast in the OpenHD UI\n'
+    while ohd_claims_card; do
+        sleep 15
+    done
+    printf 'cgo3-ap: OpenHD released %s, starting the access point\n' "$IFACE"
+}
+
 # A card that refuses the configured channel usually accepts one of these.
 # The lower band goes first: it is indoor-legal across ETSI and rarely dropped.
 candidates() {
@@ -76,6 +131,11 @@ try_channel() {
     printf 'cgo3-ap: channel %s refused, trying the next one\n' "$ch"
     return 1
 }
+
+# The claim check must run before anything touches the radio: `prepare` switches
+# the interface to AP mode, and doing that while OpenHD holds the card is the
+# first half of the tug-of-war that resets the Pi.
+wait_while_claimed
 
 prepare
 

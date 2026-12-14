@@ -11,6 +11,7 @@
 #   sudo ./setup.sh --enable-onboard-wifi  # undo dtoverlay=disable-wifi, reboot
 #   sudo ./setup.sh --update         # re-download this repo from GitHub, then run
 #   sudo ./setup.sh --test-video     # replay a generated clip, no air unit needed
+#   sudo ./setup.sh --no-placeholder # disable the "waiting for video" screen
 #   sudo ./setup.sh --diagnose       # only print what was detected, change nothing
 set -eu
 
@@ -21,6 +22,7 @@ PASS=${PASS:-1234567890}
 HTTP_PORT=${HTTP_PORT:-}
 SOURCE=${SOURCE:-}
 FPS=${FPS:-30}
+PLACEHOLDER=${PLACEHOLDER:-1}
 TOUCH_OPENHD=${TOUCH_OPENHD:-1}
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -110,12 +112,13 @@ while [ $# -gt 0 ]; do
         --password)  PASS=$2; shift 2 ;;
         --http-port) HTTP_PORT=$2; shift 2 ;;
         --source)    SOURCE=$2; shift 2 ;;
+        --no-placeholder) PLACEHOLDER=0; PLACEHOLDER_SET=1; shift ;;
         --no-openhd) TOUCH_OPENHD=0; shift ;;
         --enable-onboard-wifi) ENABLE_ONBOARD=1; shift ;;
         --test-video) TEST_VIDEO=1; shift ;;
         --update)    UPDATE=1; shift ;;
         --diagnose)  DIAGNOSE=1; shift ;;
-        -h|--help)   sed -n '2,16p' "$0"; exit 0 ;;
+        -h|--help)   sed -n '2,17p' "$0"; exit 0 ;;
         *)           die "unknown option $1" ;;
     esac
 done
@@ -450,6 +453,97 @@ if [ "$DIAGNOSE" = 1 ]; then
         || cat /proc/device-tree/model 2>/dev/null | tr -d '\0'; echo
     printf '  kernel: '; uname -r
     printf '  python: '; python3 -V 2>&1
+    echo
+    echo "=== why did the unit reboot? ==="
+    # A 5 V rail that dips when a USB card starts to transmit and a kernel
+    # panic both look the same from outside: the box drops and comes back.
+    # These sources tell them apart, and both symptoms were seen here when the
+    # USB card was selected while hostapd already held the other one.
+    if command -v vcgencmd >/dev/null 2>&1; then
+        _thr=$(vcgencmd get_throttled 2>/dev/null || true)
+        echo "  ${_thr:-vcgencmd returned nothing}"
+        case "$_thr" in
+            *throttled=0x0)
+                echo "  no undervoltage is latched since boot" ;;
+            *)
+                echo "  WARNING: throttling bits are set."
+                echo "           0x1 / 0x10000 = under-voltage now / since boot"
+                echo "           0x2 / 0x20000 = arm frequency capped"
+                echo "           0x4 / 0x40000 = currently throttled"
+                echo "           A USB card that sags the 5 V rail sets 0x10000 and"
+                echo "           the Pi resets the instant the card starts to TX." ;;
+        esac
+    else
+        echo "  vcgencmd not available (not a Raspberry Pi?)"
+    fi
+    echo "  kernel power / usb messages since boot:"
+    _pw=$(dmesg 2>/dev/null \
+        | grep -iE 'under-voltage|over-current|voltage|throttl|usb [0-9-]+: *(reset|disconnect)' \
+        | tail -8 | sed 's/^/    /')
+    [ -n "$_pw" ] && printf '%s\n' "$_pw" || echo "    (none)"
+    echo "  how the previous boot ended (panic / oops / watchdog):"
+    if command -v journalctl >/dev/null 2>&1; then
+        _prev=$(journalctl -b -1 -k --no-pager 2>/dev/null \
+            | grep -iE 'kernel panic|Oops|BUG:|watchdog|Unable to handle' \
+            | tail -6 | sed 's/^/    /')
+        [ -n "$_prev" ] && printf '%s\n' "$_prev" || echo "    (no panic in the previous kernel log)"
+        echo "  last lines the previous boot managed to write:"
+        _last=$(journalctl -b -1 --no-pager 2>/dev/null | tail -4 | sed 's/^/    /')
+        [ -n "$_last" ] && printf '%s\n' "$_last" || echo "    (no previous boot log)"
+        echo "  boots on record:"
+        _boots=$(journalctl --list-boots --no-pager 2>/dev/null | tail -4 | sed 's/^/    /')
+        [ -n "$_boots" ] && printf '%s\n' "$_boots" || echo "    (none)"
+    else
+        echo "    journald unavailable"
+    fi
+    echo "  driver loaded for a USB card:"
+    _mods=$(lsmod 2>/dev/null | grep -iE '8812|8811|8821|8822|8814|88XX|88x2|mt76' | sed 's/^/    /')
+    [ -n "$_mods" ] && printf '%s\n' "$_mods" || echo "    (no out-of-tree realtek/mt76 module)"
+    echo
+    echo "=== conflict check: does OpenHD claim the access-point card? ==="
+    # A card cannot be in monitor mode for wifibroadcast and host an AP at the
+    # same time. If OpenHD lists the AP card as a link card it reconfigures the
+    # radio underneath hostapd, and that is the moment the unit dies.
+    _ap=
+    _cfgfile="${CGO3_ROOT:-}/etc/cgo3-bridge/config"
+    if [ -f "$_cfgfile" ]; then
+        _ap=$(sed -n 's/^IFACE=//p' "$_cfgfile" 2>/dev/null | head -1)
+        echo "  bridge access point is on: ${_ap:-unknown}"
+    else
+        echo "  bridge not installed yet (no $_cfgfile)"
+    fi
+    _ohd_files=$HARDWARE_CONF
+    for _d in "${CGO3_ROOT:-}/usr/local/share/openhd" \
+              "${CGO3_ROOT:-}/usr/local/share/OpenHD/SysUtils" \
+              "${CGO3_ROOT:-}/etc/openhd"; do
+        [ -d "$_d" ] || continue
+        for _f in "$_d"/*.json "$_d"/*.conf; do
+            [ -f "$_f" ] && _ohd_files="$_ohd_files $_f"
+        done
+    done
+    _clash=
+    for _f in $_ohd_files; do
+        [ -f "$_f" ] || continue
+        echo "  $(basename "$_f"): cards mentioned = $(grep -oE 'wlan[0-9]+' "$_f" 2>/dev/null \
+            | sort -u | tr '\n' ' ')"
+        if [ -n "$_ap" ] && grep -q "\"*$_ap\"*" "$_f" 2>/dev/null; then
+            _clash="$_clash $_f"
+        fi
+    done
+    if [ -n "$_clash" ] && [ -n "$_ap" ]; then
+        echo "  CONFLICT: $_ap is named in$_clash"
+        echo "  OpenHD will try to drive that radio while hostapd runs on it."
+        echo "  Fix it where OpenHD keeps its settings, then reboot:"
+        echo "    newer OpenHD (Evo): the web UI owns the card list under"
+        echo "      /usr/local/share/openhd - set the wifibroadcast card to the"
+        echo "      OTHER interface and leave the hotspot card empty."
+        echo "    older OpenHD: edit $HARDWARE_CONF"
+        echo "      WIFI_ENABLE_AUTODETECT=false"
+        echo "      WIFI_WB_LINK_CARDS=<the monitor card only>"
+        echo "      WIFI_WIFI_HOTSPOT_CARD="
+    elif [ -n "$_ap" ]; then
+        echo "  no conflict: $_ap is not listed in any OpenHD settings file"
+    fi
     echo
     echo "=== onboard WiFi disabled by the image? ==="
     showed=0
@@ -841,14 +935,22 @@ fi
 PREV_COUNTRY=
 PREV_CHANNEL=
 PREV_SOURCE=
+PREV_PLACEHOLDER=
 if [ -f "$ETC/config" ]; then
     PREV_COUNTRY=$(sed -n 's/^COUNTRY=//p' "$ETC/config" 2>/dev/null | head -1)
     PREV_CHANNEL=$(sed -n 's/^CHANNEL=//p' "$ETC/config" 2>/dev/null | head -1)
     PREV_SOURCE=$(sed -n 's/^SOURCE=//p' "$ETC/config" 2>/dev/null | head -1)
+    PREV_PLACEHOLDER=$(sed -n 's/^PLACEHOLDER=//p' "$ETC/config" 2>/dev/null | head -1)
 fi
 
 [ -n "$COUNTRY" ] || COUNTRY=${PREV_COUNTRY:-US}
 [ -n "$CHANNEL" ] || CHANNEL=${PREV_CHANNEL:-}
+
+# A disabled waiting screen must stay disabled across re-runs, otherwise a
+# routine installer run silently brings back a screen the operator turned off.
+if [ -z "${PLACEHOLDER_SET:-}" ] && [ -n "$PREV_PLACEHOLDER" ]; then
+    PLACEHOLDER=$PREV_PLACEHOLDER
+fi
 
 # The video source is stack-specific: RubyFPV forwards on 5010, some OpenHD
 # builds use 5600, a test clip is a file. A fixed default would silently
@@ -990,6 +1092,7 @@ REDIRECT=$REDIRECT
 RTSP_PORT=554
 SOURCE=$SOURCE
 FPS=$FPS
+PLACEHOLDER=$PLACEHOLDER
 EOF
 chmod 600 "$ETC/config"
 
@@ -1014,6 +1117,10 @@ log-dhcp
 EOF
 
 install -m 755 "$HERE/cgo3_emulator.py" "$LIB/cgo3_emulator.py"
+# The waiting screen caches its encoded clip here; the emulator creates the
+# directory itself, but doing it now means the first render after boot does not
+# have to.
+install -d -m 755 /var/cache/cgo3-bridge
 for s in net-up.sh net-down.sh start-camera.sh start-ap.sh start-dhcp.sh \
          make-test-clip.sh; do
     install -m 755 "$HERE/scripts/$s" "$LIB/$s"

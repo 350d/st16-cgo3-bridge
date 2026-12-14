@@ -942,7 +942,7 @@ if [ "$TEST_VIDEO" = 1 ]; then
             echo "  emulator now replays $clip in a loop"
             echo "  the ST16 should show colour bars instead of black"
         else
-            echo "  could not build the clip (ffmpeg missing?)"
+            echo "  could not build the clip, see the error above"
         fi
     else
         echo "  make-test-clip.sh is not installed"

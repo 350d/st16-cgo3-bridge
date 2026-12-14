@@ -26,10 +26,24 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
     exit 1
 fi
 
+mkdir -p "$(dirname "$OUT")" || {
+    echo "error: cannot create $(dirname "$OUT")" >&2
+    exit 1
+}
+
 echo "building a 20 s test clip at $OUT"
-ffmpeg -y -f lavfi -i "testsrc=size=1280x720:rate=30" \
+# Keep ffmpeg's own message for the failure path: silencing it once hid a
+# missing output directory behind a misleading "ffmpeg missing" report.
+FFLOG=$(mktemp 2>/dev/null || echo /tmp/cgo3-ff.$$)
+if ! ffmpeg -y -f lavfi -i "testsrc=size=1280x720:rate=30" \
     -t 20 -c:v libx264 -profile:v baseline -level 4.0 \
-    -pix_fmt yuv420p -g 30 -bf 0 -f h264 "$OUT" 2>/dev/null
+    -pix_fmt yuv420p -g 30 -bf 0 -f h264 "$OUT" >/dev/null 2>"$FFLOG"; then
+    echo "error: ffmpeg failed to write $OUT" >&2
+    tail -5 "$FFLOG" >&2
+    rm -f "$FFLOG"
+    exit 1
+fi
+rm -f "$FFLOG"
 
 [ -s "$OUT" ] || { echo "error: ffmpeg produced no output" >&2; exit 1; }
 

@@ -19,7 +19,7 @@ CHANNEL=${CHANNEL:-}
 COUNTRY=${COUNTRY:-}
 PASS=${PASS:-1234567890}
 HTTP_PORT=${HTTP_PORT:-}
-SOURCE=${SOURCE:-rtp:5600,5800}
+SOURCE=${SOURCE:-}
 FPS=${FPS:-30}
 TOUCH_OPENHD=${TOUCH_OPENHD:-1}
 
@@ -836,13 +836,27 @@ fi
 # working access point, which is exactly what happened after --test-video.
 PREV_COUNTRY=
 PREV_CHANNEL=
+PREV_SOURCE=
 if [ -f "$ETC/config" ]; then
     PREV_COUNTRY=$(sed -n 's/^COUNTRY=//p' "$ETC/config" 2>/dev/null | head -1)
     PREV_CHANNEL=$(sed -n 's/^CHANNEL=//p' "$ETC/config" 2>/dev/null | head -1)
+    PREV_SOURCE=$(sed -n 's/^SOURCE=//p' "$ETC/config" 2>/dev/null | head -1)
 fi
 
 [ -n "$COUNTRY" ] || COUNTRY=${PREV_COUNTRY:-US}
 [ -n "$CHANNEL" ] || CHANNEL=${PREV_CHANNEL:-}
+
+# The video source is stack-specific: RubyFPV forwards on 5010, some OpenHD
+# builds use 5600, a test clip is a file. A fixed default would silently
+# override the operator's choice on every re-run, so keep whatever is installed.
+if [ -z "$SOURCE" ]; then
+    if [ "$TEST_VIDEO" = 1 ]; then
+        # --test-video sets its own SOURCE below, never inherit a stale one.
+        SOURCE=rtp:5600,5800
+    else
+        SOURCE=${PREV_SOURCE:-rtp:5600,5800}
+    fi
+fi
 
 # A card can list 5 GHz channels but still refuse to transmit on them: the
 # regulatory domain (or the card's own firmware) may forbid that exact one.

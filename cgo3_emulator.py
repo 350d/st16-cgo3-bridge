@@ -391,6 +391,7 @@ class H264Source(threading.Thread):
         self.file_data = b""
         self.fu_buf = None
         self.last_seq = None
+        self.auto_raw = None
         self.pending_frame = []
         self.pending_bytes = 0
         self.file_nals = []
@@ -400,9 +401,15 @@ class H264Source(threading.Thread):
         self.running = True
 
         if self.kind in ("udp", "rtp"):
-            # "--source rtp:5600,5800" listens on both ports and keeps the
-            # first stream that actually carries video.
-            ports = [int(p) for p in (arg or ("5600" if self.kind == "rtp" else "5000"))
+            # Listen on every port the two supported stacks use by default and
+            # keep whichever one actually carries video:
+            #   5010 - RubyFPV, both its RTP and its Raw forward (one setting
+            #          holds the port, the type only picks the packet layout)
+            #   5600/5800 - OpenHD ground station output
+            # Binding all of them means a correct feed is never missed just
+            # because the port was not passed on the command line.
+            ports = [int(p) for p in
+                     (arg or ("5010,5600,5800" if self.kind == "rtp" else "5000"))
                      .replace(" ", "").split(",") if p]
             self.udp_socks = []
             for port in ports:
@@ -556,10 +563,25 @@ class H264Source(threading.Thread):
                     self.active_port = port
                     self.fu_buf = None
                     self.last_seq = None
+                    self.auto_raw = None
                     self.pending_frame = []
                     self.pending_bytes = 0
                 return data
         raise socket.timeout()
+
+    @staticmethod
+    def _looks_like_rtp(data):
+        """Distinguish an RTP datagram from raw Annex-B.
+
+        Ruby forwards on one port and the type is only a menu choice, so a
+        Raw selection sends Annex-B to the same port an RTP selection uses.
+        Getting this wrong once meant a silent black screen. RTP version bits
+        are 10 in the first byte; Annex-B starts with 00 00 01, whose top bits
+        are 00, so the two never collide.
+        """
+        if len(data) < 12:
+            return False
+        return (data[0] & 0xC0) == 0x80
 
     def _read_once(self):
         if self.kind == "udp":
@@ -567,6 +589,14 @@ class H264Source(threading.Thread):
             return self._append_annexb(data)
         if self.kind == "rtp":
             data = self._recv_any()
+            if self.auto_raw is None:
+                self.auto_raw = not self._looks_like_rtp(data)
+                print("[src] detected %s on udp/%d"
+                      % ("raw Annex-B" if self.auto_raw else "RTP",
+                         self.active_port))
+            if self.auto_raw:
+                # Ruby's "Raw" setting: packets are plain H.264, no RTP header.
+                return self._append_annexb(data)
             seq = struct.unpack("!H", data[2:4])[0]
             marker = bool(data[1] & 0x80)
             if self.last_seq is not None and ((seq - self.last_seq) & 0xFFFF) > 100:
@@ -883,9 +913,10 @@ class RtspServer(threading.Thread):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", default="rtp:5600",
-                    help="rtp:PORT (OpenHD RTP), udp:PORT (raw Annex-B), "
-                         "file:PATH, stdin")
+    ap.add_argument("--source", default="rtp:5010,5600,5800",
+                    help="rtp:PORT (RubyFPV forwards on 5010, OpenHD on "
+                         "5600/5800; both RTP and raw are detected), "
+                         "udp:PORT (raw Annex-B), file:PATH, stdin")
     ap.add_argument("--fps", type=float, default=25.0,
                     help="RTP timestamp pacing, only used for file/stdin sources")
     ap.add_argument("--http-port", type=int, default=80)

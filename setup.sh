@@ -66,6 +66,10 @@ for d in "${CGO3_ROOT:-}/home/pi/ruby" "${CGO3_ROOT:-}/root/ruby" \
     fi
 done
 SYSFS=${SYSFS_ROOT:-/sys}
+# RubyFPV forwards on 5010, OpenHD on 5600/5800. Listening on all three by
+# default means the bridge finds a working feed without the operator having to
+# know which stack is in use.
+SOURCE_DEFAULT="rtp:5010,5600,5800"
 DRY=${DRY_RUN:-0}
 # Also accepted from the environment, so --update can re-run this file with the
 # same intent without having to re-pass the flags on the command line.
@@ -852,9 +856,9 @@ fi
 if [ -z "$SOURCE" ]; then
     if [ "$TEST_VIDEO" = 1 ]; then
         # --test-video sets its own SOURCE below, never inherit a stale one.
-        SOURCE=rtp:5600,5800
+        SOURCE=$SOURCE_DEFAULT
     else
-        SOURCE=${PREV_SOURCE:-rtp:5600,5800}
+        SOURCE=${PREV_SOURCE:-$SOURCE_DEFAULT}
     fi
 fi
 

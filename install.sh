@@ -89,9 +89,52 @@ apt_fix_eol() {
         echo "deb [trusted=yes] http://legacy.raspbian.org/raspbian $codename main contrib non-free rpi firmware"
         echo "deb [trusted=yes] http://archive.debian.org/debian $codename main contrib non-free"
     } > /etc/apt/sources.list
-    # buster Release files are long past Valid-Until
-    echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99-cgo3-eol
+    # Two different clock checks reject an old release:
+    #   Check-Valid-Until  - the Release file has expired
+    #   Check-Date         - the Release file is dated later than our clock
+    # The second is what bites when the Pi boots without an RTC and sits in the
+    # past: apt then answers "not valid yet" and silently resolves nothing.
+    {
+        echo 'Acquire::Check-Valid-Until "false";'
+        echo 'Acquire::Check-Date "false";'
+    } > /etc/apt/apt.conf.d/99-cgo3-eol
     apt-get update -qq >/dev/null 2>&1
+}
+
+# A Pi with no RTC and no NTP boots in the past, which makes every HTTPS
+# request fail with "certificate is not yet valid" and, worse, makes apt treat
+# every repository as dated in the future. A plain HTTP Date header is enough
+# to correct it; python3 is the only tool guaranteed on these images.
+fix_clock() {
+    have date || return 0
+    now=$(date -u +%s 2>/dev/null) || return 0
+    hdr=
+    if have wget; then
+        hdr=$(wget -S --spider --timeout=8 -t 1 http://deb.debian.org/ 2>&1 \
+            | sed -n 's/^[[:space:]]*Date:[[:space:]]*//p' | head -1)
+    fi
+    if [ -z "$hdr" ] && have curl; then
+        hdr=$(curl -sI --max-time 8 http://deb.debian.org/ 2>/dev/null \
+            | sed -n 's/^[Dd]ate:[[:space:]]*//p' | head -1 | tr -d '\r')
+    fi
+    if [ -z "$hdr" ] && have python3; then
+        hdr=$(python3 - <<'PY' 2>/dev/null
+from urllib.request import urlopen
+try:
+    print(urlopen("http://deb.debian.org/", timeout=8).headers.get("Date", ""))
+except Exception:
+    pass
+PY
+)
+    fi
+    [ -n "$hdr" ] || return 0
+    epoch=$(date -u -d "$hdr" +%s 2>/dev/null) || return 0
+    if [ "$epoch" -gt "$((now + 300))" ] || [ "$epoch" -lt "$((now - 300))" ]; then
+        if date -u -s "@$epoch" >/dev/null 2>&1; then
+            echo "clock: system time was wrong, set to $(date -u 2>/dev/null)"
+        fi
+    fi
+    return 0
 }
 
 # A bare image may have neither wget nor curl. wget is the one to install: it
@@ -162,35 +205,6 @@ PY
     return 1
 }
 
-# An image that booted without a working RTC starts somewhere in the past, and
-# then every HTTPS request fails with "certificate is not yet valid". Read a
-# Date header over plain HTTP, which needs no certificate, and set the clock.
-# Doing it in shell keeps python out of the install path.
-fix_clock() {
-    have date || return 0
-    now=$(date -u +%s 2>/dev/null) || return 0
-    for host in http://deb.debian.org/ http://archive.raspbian.org/ \
-                http://github.com/; do
-        hdr=
-        if have wget; then
-            hdr=$(wget -S --spider --timeout=8 -t 1 "$host" 2>&1 \
-                | sed -n 's/^[[:space:]]*Date:[[:space:]]*//p' | head -1)
-        elif have curl; then
-            hdr=$(curl -sI --max-time 8 "$host" 2>/dev/null \
-                | sed -n 's/^[Dd]ate:[[:space:]]*//p' | head -1 | tr -d '\r')
-        fi
-        [ -n "$hdr" ] || continue
-        epoch=$(date -u -d "$hdr" +%s 2>/dev/null) || continue
-        if [ "$epoch" -gt "$((now + 300))" ] || [ "$epoch" -lt "$((now - 300))" ]; then
-            if date -u -s "@$epoch" >/dev/null 2>&1; then
-                echo "clock: system time was wrong, set from $host"
-            fi
-        fi
-        return 0
-    done
-    return 0
-}
-
 install_command() {
     # $1 = source of this script. Installing it under a short name is what turns
     # "sudo bash /opt/cgo3-bridge-src/setup.sh --diagnose" into "sudo cgo3-bridge
@@ -217,13 +231,17 @@ fi
 # --------------------------------------------------------------------------- #
 # download and unpack
 # --------------------------------------------------------------------------- #
+# Fix the clock first. A Pi without an RTC boots years in the past, which breaks
+# both apt (every repository looks dated in the future) and TLS. The python form
+# of the one-line bootstrap downloads fine regardless, because it skips
+# certificate checks, so a successful fetch is no sign that the time is right:
+# it has to happen unconditionally, before ensure_downloader needs apt too.
+fix_clock
+
 ensure_downloader
 
 echo "downloading $URL"
-if ! fetch "$URL" "$TARBALL"; then
-    fix_clock
-    fetch "$URL" "$TARBALL" || die "could not download $URL"
-fi
+fetch "$URL" "$TARBALL" || die "could not download $URL"
 
 # A captive portal or a typo returns HTML, which tar refuses; name the real
 # problem instead of leaving tar's error alone.

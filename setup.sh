@@ -236,7 +236,43 @@ else
     export DEBIAN_FRONTEND=noninteractive
 
     apt_ok() {
-        apt-get update -qq >/dev/null 2>&1
+        apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false \
+            update -qq >/dev/null 2>&1
+    }
+
+    # A Pi without an RTC boots in the past. apt then treats every repository as
+    # dated in the future: it answers "Release file ... is not valid yet", applies
+    # none of them, and every install fails with "Unable to locate package".
+    # setup.sh is the one that can actually fix the clock (it runs as root), and
+    # it has to do so before the first apt call, not after a failure.
+    fix_system_clock() {
+        now=$(date -u +%s 2>/dev/null) || return 0
+        hdr=
+        if command -v python3 >/dev/null 2>&1; then
+            hdr=$(python3 - <<'PY' 2>/dev/null
+from urllib.request import urlopen
+for host in ("http://deb.debian.org/", "http://legacy.raspbian.org/",
+             "http://archive.debian.org/"):
+    try:
+        print(urlopen(host, timeout=8).headers.get("Date", ""))
+        break
+    except Exception:
+        continue
+PY
+)
+        fi
+        if [ -z "$hdr" ] && command -v wget >/dev/null 2>&1; then
+            hdr=$(wget -S --spider --timeout=8 -t 1 http://deb.debian.org/ 2>&1 \
+                | sed -n 's/^[[:space:]]*Date:[[:space:]]*//p' | head -1)
+        fi
+        [ -n "$hdr" ] || return 0
+        epoch=$(date -u -d "$hdr" +%s 2>/dev/null) || return 0
+        if [ "$epoch" -gt "$((now + 300))" ] || [ "$epoch" -lt "$((now - 300))" ]; then
+            if date -u -s "@$epoch" >/dev/null 2>&1; then
+                echo "  clock was wrong, set to $(date -u 2>/dev/null)"
+            fi
+        fi
+        return 0
     }
 
     # Raspbian/Debian buster and older are end-of-life: their normal mirrors are
@@ -249,7 +285,7 @@ else
             buster|stretch|jessie) ;;
             *) return 1 ;;
         esac
-        echo "  $codename is end-of-life, switching to archive mirrors"
+        echo "  $codename is end-of-life, switching apt to archive mirrors"
         stamp=$(date +%s)
         for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
             [ -f "$f" ] && mv "$f" "$f.cgo3bak-$stamp"
@@ -259,17 +295,27 @@ else
             echo "deb [trusted=yes] http://legacy.raspbian.org/raspbian $codename main contrib non-free rpi firmware"
             echo "deb [trusted=yes] http://archive.debian.org/debian $codename main contrib non-free"
         } > /etc/apt/sources.list
-        # buster Release files are long past their Valid-Until date
-        echo 'Acquire::Check-Valid-Until "false";' \
-            > /etc/apt/apt.conf.d/99-cgo3-eol
+        # Two different clock checks reject an old release:
+        #   Check-Valid-Until  - the Release file has expired
+        #   Check-Date         - the Release file is dated later than our clock
+        # The second is what bites when the Pi boots without an RTC and sits in
+        # the past: apt then answers "not valid yet" and resolves nothing.
+        {
+            echo 'Acquire::Check-Valid-Until "false";'
+            echo 'Acquire::Check-Date "false";'
+        } > /etc/apt/apt.conf.d/99-cgo3-eol
         apt-get update -qq >/dev/null 2>&1
     }
+
+    fix_system_clock
 
     if command -v apt-get >/dev/null 2>&1; then
         if ! apt_ok; then
             apt_repair_eol || true
         fi
-        APT_OPTS="-o Acquire::AllowInsecureRepositories=true"
+        # AllowInsecureRepositories covers the trusted=yes archive entries, and
+        # Check-Date covers a clock that is still behind after the fix above.
+        APT_OPTS="-o Acquire::AllowInsecureRepositories=true -o Acquire::Check-Date=false"
         if ! apt-get install -y -qq $APT_OPTS --allow-unauthenticated \
                 --no-install-recommends \
                 hostapd dnsmasq iptables iw python3 rfkill >/dev/null 2>&1; then

@@ -63,8 +63,29 @@ ENABLE_ONBOARD=${ENABLE_ONBOARD:-0}
 TEST_VIDEO=${TEST_VIDEO:-0}
 UPDATE=${UPDATE:-0}
 
+# SETUP_X=1 turns on shell tracing, so a silent stop can be pinned to a line.
+[ "${SETUP_X:-0}" = 1 ] && set -x
+
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
-say() { printf '\n== %s\n' "$*"; }
+
+# set -e aborts on the first failing command without naming it, which once left
+# an installer that "just stopped" with no message. CUR_STEP records where we
+# are and on_exit reports it. Exactly one trap for the whole script, because a
+# later `trap` call would silently replace an earlier one.
+CUR_STEP=startup
+say() { CUR_STEP=$*; printf '\n== %s\n' "$*"; }
+
+on_exit() {
+    rc=$?
+    [ -n "${IW_TMP:-}" ] && rm -rf "$IW_TMP"
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 130 ] && [ "$rc" -ne 143 ]; then
+        printf "\nerror: setup.sh stopped during \"%s\" (exit %s)\n" \
+            "$CUR_STEP" "$rc" >&2
+        printf "       re-run with  sudo SETUP_X=1 sh ./setup.sh ...  for a trace\n" >&2
+    fi
+}
+trap on_exit EXIT
+trap 'exit 143' INT TERM
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -292,7 +313,6 @@ fi
 # Cache `iw phy` output once per phy: it is slow and we query it several times.
 IW_TMP=${TMPDIR:-/tmp}/cgo3-iw.$$
 mkdir -p "$IW_TMP"
-trap 'rm -rf "$IW_TMP"' EXIT INT TERM
 
 phy_of() {
     iw dev "$1" info 2>/dev/null | awk '/wiphy/ {print "phy" $2; exit}'

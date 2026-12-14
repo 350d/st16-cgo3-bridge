@@ -22,7 +22,11 @@ prepare() {
     # exits cleanly and the network never appears.
     systemctl stop "wpa_supplicant@$IFACE" 2>/dev/null || true
     iw dev "$IFACE" set type __ap 2>/dev/null || true
-    if [ -n "$COUNTRY" ]; then
+    # A real country here would override RubyFPV's own "00" world domain for
+    # every card, including its monitor-mode link. "00" is not sent to iw
+    # because the global domain is already the default; hostapd still carries
+    # the real country_code from hostapd.conf so the AP can beacon on 5 GHz.
+    if [ -n "$COUNTRY" ] && [ "$COUNTRY" != "00" ]; then
         iw reg set "$COUNTRY" 2>/dev/null || true
     fi
 }

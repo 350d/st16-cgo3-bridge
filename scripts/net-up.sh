@@ -34,14 +34,19 @@ if ! ip addr add "$IP/$PREFIX" dev "$IFACE" 2>/dev/null; then
 fi
 
 if [ -n "$COUNTRY" ]; then
-    # brcmfmac takes its regulatory domain from the firmware, so set it in both
-    # places: the kernel now, and /etc/default/crda for the next boot.
-    iw reg set "$COUNTRY" 2>/dev/null || true
-    if [ -d /etc/default ]; then
-        if [ -f /etc/default/crda ]; then
-            sed -i "s|^REGDOMAIN=.*|REGDOMAIN=$COUNTRY|" /etc/default/crda 2>/dev/null || true
-        else
-            printf 'REGDOMAIN=%s\n' "$COUNTRY" > /etc/default/crda 2>/dev/null || true
+    # The kernel regulatory domain is global: setting a real country here also
+    # throttles the RubyFPV monitor card. RubyFPV itself pins it to "00" (world)
+    # on start, so only apply a real country when one was explicitly configured.
+    # Under "00" the AP is still allowed to beacon for the ST16 on its own card
+    # because hostapd advertises the AP country from hostapd.conf.
+    if [ "$COUNTRY" != "00" ]; then
+        iw reg set "$COUNTRY" 2>/dev/null || true
+        if [ -d /etc/default ]; then
+            if [ -f /etc/default/crda ]; then
+                sed -i "s|^REGDOMAIN=.*|REGDOMAIN=$COUNTRY|" /etc/default/crda 2>/dev/null || true
+            else
+                printf 'REGDOMAIN=%s\n' "$COUNTRY" > /etc/default/crda 2>/dev/null || true
+            fi
         fi
     fi
 fi

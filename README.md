@@ -116,9 +116,15 @@ or from a local checkout:
 sudo ./setup.sh
 ```
 
-Options: `--iface wlan1`, `--channel 36`, `--country DE`, `--password ...`,
+Options: `--iface wlan1`, `--channel 36`, `--country US`, `--password ...`,
 `--http-port 8080`, `--source rtp:5600`, `--no-openhd`, `--enable-onboard-wifi`,
 `--no-placeholder`, `--update`, `--offline`, `--diagnose`.
+
+The default country is `US`, which matches RubyFPV's permissive 5 GHz limits and
+leaves the monitor-mode link alone. `--country 00` (the world domain) is also
+accepted: the kernel then keeps the world domain while hostapd advertises a real
+country code, because hostapd rejects `country_code=00` and the world domain
+marks 5 GHz channels as no-IR.
 
 The installer is idempotent: re-running it picks up a new card or channel
 without duplicating anything.

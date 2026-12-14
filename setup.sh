@@ -7,6 +7,7 @@
 #   sudo ./setup.sh                  # detect everything, install, enable
 #   sudo ./setup.sh --iface wlan1    # force the access-point card
 #   sudo ./setup.sh --channel 36     # 5 GHz channel (149 by default)
+#   sudo ./setup.sh --country US     # regulatory domain (US by default; 00 also allowed)
 #   sudo ./setup.sh --no-openhd      # do not touch /boot/openhd/hardware.conf
 #   sudo ./setup.sh --enable-onboard-wifi  # undo dtoverlay=disable-wifi, reboot
 #   sudo ./setup.sh --update         # re-download this repo from GitHub, then run
@@ -618,12 +619,12 @@ if [ "$DIAGNOSE" = 1 ]; then
         echo "  lsusb not installed"
     fi
     echo
-    echo "=== video source (does anything arrive on 5600/5800?) ==="
+    echo "=== video source (does anything arrive on 5010/5600/5800?) ==="
     echo "  listening sockets:"
     if command -v ss >/dev/null 2>&1; then
-        ss -lunp 2>/dev/null | awk 'NR==1 || /:5600|:5800|:554 |:8080/ {print "    " $0}'
+        ss -lunp 2>/dev/null | awk 'NR==1 || /:5010|:5600|:5800|:554 |:8080/ {print "    " $0}'
     elif command -v netstat >/dev/null 2>&1; then
-        netstat -lunp 2>/dev/null | awk 'NR==1 || /:5600|:5800/ {print "    " $0}'
+        netstat -lunp 2>/dev/null | awk 'NR==1 || /:5010|:5600|:5800/ {print "    " $0}'
     else
         echo "    (neither ss nor netstat available)"
     fi
@@ -979,6 +980,15 @@ fi
 [ -n "$COUNTRY" ] || COUNTRY=${PREV_COUNTRY:-US}
 [ -n "$CHANNEL" ] || CHANNEL=${PREV_CHANNEL:-}
 
+# hostapd rejects the special world code "00" (only A-Z letters are accepted),
+# and the world domain marks every 5 GHz channel NO-IR, so an AP cannot beacon
+# there. When the operator asks for "00", keep the kernel on the world domain
+# as RubyFPV expects, but let hostapd advertise a real 5 GHz country.
+AP_COUNTRY=$COUNTRY
+if [ "$AP_COUNTRY" = "00" ]; then
+    AP_COUNTRY=US
+fi
+
 # A disabled waiting screen must stay disabled across re-runs, otherwise a
 # routine installer run silently brings back a screen the operator turned off.
 if [ -z "${PLACEHOLDER_SET:-}" ] && [ -n "$PREV_PLACEHOLDER" ]; then
@@ -1025,7 +1035,7 @@ channel_enabled_5g() {
 if [ -n "$CHANNEL" ]; then
     verdict=$(channel_enabled_5g "$CHANNEL")
     if [ "$verdict" = "blocked" ]; then
-        echo "warning: channel $CHANNEL is not usable in country $COUNTRY"
+        echo "warning: channel $CHANNEL is not usable in country $AP_COUNTRY"
         echo "         (the card or the regulatory domain forbids it)"
     fi
 else
@@ -1033,16 +1043,16 @@ else
     # (149+) once the country is applied, and hostapd then dies right after
     # "Continue interface setup after channel list update". The lower band is
     # indoor-legal and always present, so start there for those countries.
-    case "$COUNTRY" in
+    case "$AP_COUNTRY" in
         AT|BE|BG|HR|CY|CZ|DK|EE|FI|FR|DE|GR|HU|IE|IT|LV|LT|LU|MT|NL|PL|PT|RO|SK|SI|ES|SE|GB|UK|CH|NO|IS|LI|TR|RU|UA)
             CHANNEL=36
-            echo "note: $COUNTRY is an ETSI country, starting on channel 36"
+            echo "note: $AP_COUNTRY is an ETSI country, starting on channel 36"
             echo "      (the 149+ band is often dropped by the card's firmware)"
             ;;
         *)
             if [ "$(channel_enabled_5g 149)" = "blocked" ]; then
                 CHANNEL=$([ "$(channel_enabled_5g 36)" = "blocked" ] && echo 40 || echo 36)
-                echo "note: channel 149 is blocked in country $COUNTRY, using $CHANNEL instead"
+                echo "note: channel 149 is blocked in country $AP_COUNTRY, using $CHANNEL instead"
             else
                 CHANNEL=149
             fi
@@ -1072,7 +1082,11 @@ fi
 
 echo "  interface : $IFACE"
 echo "  ssid      : $SSID"
-echo "  5 GHz     : channel $CHANNEL, country $COUNTRY"
+AP_NOTE=
+if [ "$AP_COUNTRY" != "$COUNTRY" ]; then
+    AP_NOTE=" (AP advertises $AP_COUNTRY)"
+fi
+echo "  5 GHz     : channel $CHANNEL, country $COUNTRY$AP_NOTE"
 echo "  address   : 192.168.42.1"
 echo "  cgi port  : $HTTP_PORT$([ "$REDIRECT" = 1 ] && echo ' (redirect from :80)')"
 echo "  video in  : $SOURCE"
@@ -1132,7 +1146,7 @@ chmod 600 "$ETC/config"
 sed -e "s|^interface=.*|interface=$IFACE|" \
     -e "s|^ssid=.*|ssid=$SSID|" \
     -e "s|^channel=.*|channel=$CHANNEL|" \
-    -e "s|^country_code=.*|country_code=$COUNTRY|" \
+    -e "s|^country_code=.*|country_code=$AP_COUNTRY|" \
     -e "s|^wpa_passphrase=.*|wpa_passphrase=$PASS|" \
     "$HERE/hostapd.conf" > "$ETC/hostapd.conf"
 chmod 600 "$ETC/hostapd.conf"
@@ -1335,7 +1349,7 @@ fi
 # emulator, because everything else can look healthy while the port stays empty.
 if [ "$DRY" != 1 ]; then
     sleep 3
-    say "is video arriving from OpenHD?"
+    say "is video arriving from the FPV stack?"
     log=/var/log/cgo3-camera.log
     if [ -s "$log" ] && grep -q 'video is now arriving' "$log"; then
         echo "  yes: $(grep 'video is now arriving' "$log" | tail -1)"
@@ -1343,13 +1357,13 @@ if [ "$DRY" != 1 ]; then
         echo "  not yet - nothing has arrived on the video ports."
         if command -v ss >/dev/null 2>&1; then
             echo "  sockets on this host:"
-            ss -lunp 2>/dev/null | awk '/:5600|:5800/ {print "    " $0}'
+            ss -lunp 2>/dev/null | awk '/:5010|:5600|:5800/ {print "    " $0}'
         fi
         cat <<EOF
-  OpenHD is either not feeding this host or is using another port.
-  Find its stream, then point the emulator at it:
-      ss -lunp | grep -E '5600|5800|OVD|rtsp'
-  If OpenHD keeps video on a different port, re-run with the real one:
+  The FPV stack (RubyFPV or OpenHD) is either not feeding this host or is
+  using another port. Find its stream, then point the emulator at it:
+      ss -lunp | grep -E '5010|5600|5800|OVD|rtsp'
+  If it keeps video on a different port, re-run with the real one:
       sudo bash /opt/cgo3-bridge-src/setup.sh --source rtp:PORT
 EOF
     else

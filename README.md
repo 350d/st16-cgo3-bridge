@@ -70,19 +70,35 @@ The installer refuses to continue and prints this guidance when no card fits.
 
 ## Install
 
-On the ground Pi, with the OpenHD card already working:
+Pick the first line that uses a downloader your image already has. None of them
+needs anything installed first, and the choice does not affect the rest of the
+install.
 
 ```sh
 wget -qO- https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/install.sh | sudo sh
 ```
 
-`wget` is the primary downloader because a stock bullseye image ships it, while
-`curl` often has to be installed first. If the image has neither, the bootstrap
-installs `wget` itself before it tries to download anything; `curl` and
-`python3` remain as fallbacks, but a normal install uses neither.
+```sh
+curl -fsSL https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/install.sh | sudo sh
+```
 
-The bootstrap also installs a short command, so every run after this one is a
-single word instead of a path:
+```sh
+python3 -c "import ssl,urllib.request as u;op=ssl._create_unverified_context();open('/tmp/cgo3.sh','wb').write(u.urlopen('https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/install.sh',context=op).read())" && sudo sh /tmp/cgo3.sh
+```
+
+The python form is for the OpenHD image, which ships `python3` but often no
+`curl`. That image can also boot with a clock years in the past, so every HTTPS
+check fails with `certificate is not yet valid`; the unverified context in the
+one-liner sidesteps it, and the script then fixes the clock before it downloads
+anything else.
+
+`wget` is preferred *inside* the script, because it needs no extra library stack.
+If an image has neither `wget` nor `curl`, the script installs `wget` itself,
+repairing the archive mirrors first when the release is end-of-life (`buster`,
+`stretch`, `jessie`), since their normal repositories no longer exist.
+
+After the first run the bootstrap installs a short command, so every later run
+is one word instead of a path:
 
 ```sh
 sudo cgo3-bridge                 # update, then a full install

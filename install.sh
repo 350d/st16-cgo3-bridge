@@ -1,20 +1,30 @@
 #!/bin/sh
 # CGO3 bridge bootstrap: fetch this repository and run its installer.
 #
-# First run on a fresh image:
+# First run on a fresh image. Use whichever downloader the image already has;
+# none of these needs anything installed beforehand:
 #
 #   wget -qO- https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/install.sh | sudo sh
+#   curl -fsSL https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/install.sh | sudo sh
 #
-# This file also becomes the short command that is used from then on, so a
-# re-run is just:
+# The OpenHD image ships python3 but often no curl, and its clock may be years in
+# the past, which makes every HTTPS check fail with "certificate is not yet
+# valid". The unverified context below skips that check so the download works
+# anyway; the script then fixes the clock before it fetches anything else.
+#
+#   python3 -c "import ssl,urllib.request as u;op=ssl._create_unverified_context();open('/tmp/cgo3.sh','wb').write(u.urlopen('https://raw.githubusercontent.com/350d/st16-cgo3-bridge/main/install.sh',context=op).read())" && sudo sh /tmp/cgo3.sh
+#
+# Append options after the last command, for example `... | sudo sh -s -- --diagnose`.
+#
+# This file also becomes the short command used from then on, so a re-run is:
 #
 #   sudo cgo3-bridge                 # update, then a full install
 #   sudo cgo3-bridge --diagnose      # update, then only print what was detected
 #   sudo cgo3-bridge --offline --diagnose   # same, without touching the network
 #
-# wget is the primary downloader because Debian bullseye ships it in the base
-# image while curl often has to be installed first. curl and python3 remain as
-# fallbacks, but neither is needed on a normal install.
+# wget is preferred inside the script because it needs no extra library stack,
+# but it is never required to exist beforehand: the fetch chain falls through
+# wget, curl and python3, and installs wget only when none of them is present.
 set -eu
 
 REPO=${REPO:-350d/st16-cgo3-bridge}
@@ -58,6 +68,32 @@ command -v tar >/dev/null 2>&1 || die "tar is missing"
 # --------------------------------------------------------------------------- #
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Repositories of an end-of-life release are gone, so apt answers "no longer has
+# a Release file" and cannot install anything. That is the normal state of the
+# buster image OpenHD still ships, and without this an image with no downloader
+# can never get one. Pointing at the archive mirrors is what setup.sh does later
+# anyway, but the downloader has to exist before setup.sh can run.
+apt_fix_eol() {
+    codename=$( . /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}" )
+    [ -n "$codename" ] || return 1
+    case "$codename" in
+        buster|stretch|jessie) ;;
+        *) return 1 ;;
+    esac
+    echo "  $codename is end-of-life, switching apt to the archive mirrors"
+    stamp=$(date +%s 2>/dev/null || echo 0)
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+        [ -f "$f" ] && mv "$f" "$f.cgo3bak-$stamp"
+    done
+    {
+        echo "deb [trusted=yes] http://legacy.raspbian.org/raspbian $codename main contrib non-free rpi firmware"
+        echo "deb [trusted=yes] http://archive.debian.org/debian $codename main contrib non-free"
+    } > /etc/apt/sources.list
+    # buster Release files are long past Valid-Until
+    echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99-cgo3-eol
+    apt-get update -qq >/dev/null 2>&1
+}
+
 # A bare image may have neither wget nor curl. wget is the one to install: it
 # pulls no extra library stack and is present on every normal bullseye build.
 # This runs before any download, so a bare image gets a downloader instead of
@@ -72,12 +108,18 @@ ensure_downloader() {
         return 0
     fi
     echo "no wget or curl found, installing wget"
-    DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wget >/dev/null 2>&1 || true
+    _opts="-o Acquire::AllowInsecureRepositories=true"
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $_opts \
+            --allow-unauthenticated --no-install-recommends wget >/dev/null 2>&1; then
+        apt_fix_eol || true
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $_opts \
+            --allow-unauthenticated --no-install-recommends wget >/dev/null 2>&1 || true
+    fi
     if have wget; then
         echo "  wget installed"
     else
-        echo "  warning: could not install wget, falling back to another downloader"
+        echo "  warning: could not install wget; another downloader will be used"
     fi
     return 0
 }

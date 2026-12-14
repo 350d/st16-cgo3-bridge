@@ -495,18 +495,56 @@ if [ "$DIAGNOSE" = 1 ]; then
         ss -lunp 2>/dev/null | awk '/udp|UNCONN/ {print "    " $0}' | head -20
     fi
     echo "  OpenHD processes and their sockets:"
+    # Match the binary names OpenHD actually uses, not just the project name:
+    # ohd_video, ohd_interface, ohd_telemetry, wifibroadcast and the python
+    # tools are all part of it. A narrow pattern once made a live OpenHD stack
+    # look absent.
+    _hits=0
     if command -v pgrep >/dev/null 2>&1; then
-        for p in $(pgrep -f 'openhd|qopenhd|ohd_' 2>/dev/null | head -5); do
-            echo "    pid $p: $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | cut -c1-90)"
+        for p in $(pgrep -f 'openhd|qopenhd|ohd_|wifibroadcast|wfb-ng|openhd_sys' \
+                    2>/dev/null | head -8); do
+            echo "    pid $p: $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | cut -c1-100)"
+            _hits=1
         done
-        pgrep -f 'openhd|qopenhd|ohd_' >/dev/null 2>&1 \
-            || echo "    (no OpenHD process found by name)"
     fi
-    echo "  OpenHD service units:"
+    [ "$_hits" = 1 ] || echo "    (no OpenHD process is running right now)"
+    echo "  OpenHD service units (running):"
     if command -v systemctl >/dev/null 2>&1; then
-        systemctl list-units --type=service --no-pager 2>/dev/null \
-            | awk '/openhd|ohd|qopenhd/ {print "    " $1 " " $3 " " $4}' \
-            || echo "    (none)"
+        _u=$(systemctl list-units --type=service --no-pager --all 2>/dev/null \
+             | awk '/openhd|ohd_|qopenhd|wifibroadcast/ {print "    " $1 " " $3 " " $4}')
+        [ -n "$_u" ] && printf '%s\n' "$_u" || echo "    (no matching unit)"
+    else
+        echo "    (no systemctl on this host)"
+    fi
+    echo "  OpenHD unit files (installed, even if stopped or failed):"
+    if command -v systemctl >/dev/null 2>&1; then
+        _f=$(systemctl list-unit-files --no-pager 2>/dev/null \
+             | awk '/openhd|ohd_|qopenhd|wifibroadcast/ {print "    " $1 " " $2}')
+        [ -n "$_f" ] && printf '%s\n' "$_f" || echo "    (no matching unit file)"
+    else
+        echo "    (no systemctl on this host)"
+    fi
+    echo "  OpenHD binaries on disk:"
+    _b=
+    for d in "${CGO3_ROOT:-}/usr/local/bin" "${CGO3_ROOT:-}/usr/bin" \
+             "${CGO3_ROOT:-}/opt" "${CGO3_ROOT:-}/usr/local/sbin"; do
+        for n in openhd openhd_sys_utils ohd_video ohd_interface wifibroadcast; do
+            # `[ -e ] && echo` returns non-zero on a miss, which aborts the
+            # whole installer under set -e; use an if instead.
+            if [ -e "$d/$n" ]; then
+                _b="$_b    $d/$n
+"
+            fi
+        done
+    done
+    [ -n "$_b" ] && printf '%s' "$_b" || echo "    (none in the usual places)"
+    if [ -z "$_b" ] && [ "${DIAGNOSE_DEEP:-0}" = 1 ]; then
+        echo "  deep search (DIAGNOSE_DEEP=1):"
+        find / -maxdepth 6 \( -name 'openhd' -o -name 'ohd_*' -o -name 'openhd_sys_utils' \) \
+            -not -path '*/proc/*' -not -path '*/sys/*' 2>/dev/null \
+            | head -10 | sed 's/^/    /' || true
+    elif [ -z "$_b" ]; then
+        echo "    run with DIAGNOSE_DEEP=1 for a filesystem-wide search"
     fi
     echo "  interfaces (is a video stream arriving on any of them?):"
     if command -v ip >/dev/null 2>&1; then

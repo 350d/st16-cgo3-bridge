@@ -54,6 +54,17 @@ for d in "${CGO3_ROOT:-}/usr/local/share/openhd" "${CGO3_ROOT:-}/etc/openhd"; do
         OPENHD_EVO_DIR=$d
     fi
 done
+# RubyFPV is a different project from OpenHD and is installed differently: it
+# keeps everything under /home/pi/ruby, not in /usr/local/share/openhd. Its
+# air and ground halves must also match exactly, and a mismatch is reported as
+# "Video protocols have changed. You must update your vehicle".
+RUBY_DIR=
+for d in "${CGO3_ROOT:-}/home/pi/ruby" "${CGO3_ROOT:-}/root/ruby" \
+         "${CGO3_ROOT:-}/usr/local/ruby" "${CGO3_ROOT:-}/opt/ruby"; do
+    if [ -d "$d" ] && [ -z "$RUBY_DIR" ]; then
+        RUBY_DIR=$d
+    fi
+done
 SYSFS=${SYSFS_ROOT:-/sys}
 DRY=${DRY_RUN:-0}
 # Also accepted from the environment, so --update can re-run this file with the
@@ -494,6 +505,29 @@ if [ "$DIAGNOSE" = 1 ]; then
     if command -v ss >/dev/null 2>&1; then
         ss -lunp 2>/dev/null | awk '/udp|UNCONN/ {print "    " $0}' | head -20
     fi
+    if [ -n "$RUBY_DIR" ]; then
+        echo
+        echo "=== RubyFPV detected: $RUBY_DIR ==="
+        # Ruby talks to the air unit over its own radio protocol, like OpenHD.
+        # For the ST16 it must forward the stream over the LAN as RTP, which is
+        # what this bridge listens for.
+        for b in ruby_start ruby_controller ruby_rt_station ruby_central; do
+            [ -x "$RUBY_DIR/$b" ] && echo "  $b present"
+        done
+        if [ -x "$RUBY_DIR/ruby_central" ]; then
+            echo "  controller version: $("$RUBY_DIR/ruby_central" -ver 2>/dev/null || echo unknown)"
+        fi
+        echo "  the VEHICLE must report the same version, otherwise Ruby blocks"
+        echo "  video with: \"Video protocols have changed. You must update your\""
+        echo "  \"vehicle\" (vehicle is older) or \"...update your controller\" (older"
+        echo "  controller). Fix it over the air, not by reflashing:"
+        echo "    Menu -> Vehicle -> Management -> Update"
+        echo "  then turn on forwarding so this host can receive the feed:"
+        echo "    Menu -> Controller -> Network (or Video) -> Video forward to ETH"
+        echo "    choose RTP, remember the port (Ruby documents 5010 as default)"
+        echo "  and point the bridge at that port:"
+        echo "    sudo bash /opt/cgo3-bridge-src/setup.sh --source rtp:5010"
+    fi
     echo "  OpenHD processes and their sockets:"
     # Match the binary names OpenHD actually uses, not just the project name:
     # ohd_video, ohd_interface, ohd_telemetry, wifibroadcast and the python
@@ -501,7 +535,7 @@ if [ "$DIAGNOSE" = 1 ]; then
     # look absent.
     _hits=0
     if command -v pgrep >/dev/null 2>&1; then
-        for p in $(pgrep -f 'openhd|qopenhd|ohd_|wifibroadcast|wfb-ng|openhd_sys' \
+        for p in $(pgrep -f 'openhd|qopenhd|ohd_|wifibroadcast|wfb-ng|openhd_sys|ruby_start|ruby_controller|ruby_rt_station|ruby_central' \
                     2>/dev/null | head -8); do
             echo "    pid $p: $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | cut -c1-100)"
             _hits=1

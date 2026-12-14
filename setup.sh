@@ -561,14 +561,13 @@ if [ "$DIAGNOSE" = 1 ]; then
     # still carries telemetry but the video stream is refused. Print whatever
     # the installed build says so it can be compared with QOpenHD's air version.
     _ver=
-    for f in "${CGO3_ROOT:-}/etc/os-release" \
-             "${CGO3_ROOT:-}/usr/local/share/openhd/version.txt" \
-             "${CGO3_ROOT:-}/usr/local/share/openhd/openhd_version"; do
+    # Only OpenHD's own files count. /etc/os-release is Raspbian's version
+    # ("10 (buster)") and reporting it as the OpenHD version is misleading.
+    for f in "${CGO3_ROOT:-}/usr/local/share/openhd/version.txt" \
+             "${CGO3_ROOT:-}/usr/local/share/openhd/openhd_version" \
+             "${CGO3_ROOT:-}/etc/openhd/version.txt"; do
         [ -f "$f" ] || continue
-        case "$f" in
-            */os-release) _ver=$(sed -n 's/^VERSION=//p' "$f" | head -1) ;;
-            *)            _ver=$(head -1 "$f" 2>/dev/null) ;;
-        esac
+        _ver=$(head -1 "$f" 2>/dev/null)
         [ -n "$_ver" ] && { echo "  from $f: $_ver"; break; }
     done
     if [ -z "$_ver" ] && command -v dpkg-query >/dev/null 2>&1; then
@@ -584,9 +583,6 @@ if [ "$DIAGNOSE" = 1 ]; then
         done
     fi
     [ -n "$_ver" ] || echo "  (version not found; read it from QOpenHD instead)"
-    echo "  mismatch symptoms: telemetry fine, video never starts, and the air"
-    echo "  side reports \"video protocol was updated\" - reflash both units to"
-    echo "  the same OpenHD release; there is no compatible mixed-version mode."
     exit 0
 fi
 

@@ -939,7 +939,12 @@ EOF
             fi
             cat <<'EOF'
 
-  * Raspberry Pi 4 / 400 / CM4: use the onboard WiFi as the AP (see above).
+  * Raspberry Pi 4 / 400 / CM4: the onboard dual-band radio can host the AP.
+      sudo cgo3-bridge --enable-onboard-wifi   # removes disable-wifi, then reboot
+      sudo reboot
+    If it still does not appear after the reboot, run:
+      sudo cgo3-bridge --diagnose
+    and check "driver blacklists / kernel" for brcmfmac.
   * Any other board (Pi 3, Zero 2 W): plug in a second 5 GHz USB dongle.
     RTL8812AU, RTL8811CU and MT7612U are known to work in AP mode.
 

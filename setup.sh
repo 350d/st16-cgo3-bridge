@@ -501,7 +501,7 @@ if [ "$DIAGNOSE" = 1 ]; then
     else
         echo "    (neither ss nor netstat available)"
     fi
-    echo "  ALL udp listeners (find OpenHD's real video port here):"
+    echo "  ALL udp listeners (find the video port here):"
     if command -v ss >/dev/null 2>&1; then
         ss -lunp 2>/dev/null | awk '/udp|UNCONN/ {print "    " $0}' | head -20
     fi
@@ -517,21 +517,27 @@ if [ "$DIAGNOSE" = 1 ]; then
         if [ -x "$RUBY_DIR/ruby_central" ]; then
             echo "  controller version: $("$RUBY_DIR/ruby_central" -ver 2>/dev/null || echo unknown)"
         fi
-        echo "  the VEHICLE must report the same version, otherwise Ruby blocks"
-        echo "  video with: \"Video protocols have changed. You must update your\""
-        echo "  \"vehicle\" (vehicle is older) or \"...update your controller\" (older"
-        echo "  controller). Fix it over the air, not by reflashing:"
-        echo "    Menu -> Vehicle -> Management -> Update"
+        echo "  Ruby compares build numbers, and the message names the side to fix:"
+        echo "    \"update your vehicle\"    -> the vehicle build is OLDER than this"
+        echo "                                controller, so the drone must update"
+        echo "    \"update your controller\" -> the vehicle build is NEWER, so the"
+        echo "                                controller must update"
+        echo "  Either way the fix is the normal Ruby update, not a reflash:"
+        echo "    Menu -> Vehicle -> Management -> Update   (OTA, keep it powered)"
+        echo "  and the vehicle can only update through this paired controller, so"
+        echo "  a weak link aborts it mid-way. Raise the radio power first and do"
+        echo "  not stand between the antennas while it runs."
         echo "  then turn on forwarding so this host can receive the feed:"
         echo "    Menu -> Controller -> Network (or Video) -> Video forward to ETH"
-        echo "    choose RTP, remember the port (Ruby documents 5010 as default)"
+        echo "    choose RTP, note the port (Ruby documents 5010 as default)"
+        echo "    Raw is not usable here: nothing in this image can repackage it"
         echo "  and point the bridge at that port:"
         echo "    sudo bash /opt/cgo3-bridge-src/setup.sh --source rtp:5010"
     fi
-    echo "  OpenHD processes and their sockets:"
-    # Match the binary names OpenHD actually uses, not just the project name:
-    # ohd_video, ohd_interface, ohd_telemetry, wifibroadcast and the python
-    # tools are all part of it. A narrow pattern once made a live OpenHD stack
+    echo "  FPV stack processes and their sockets:"
+    # Match the binary names both stacks actually use: OpenHD ships ohd_video,
+    # ohd_interface and wifibroadcast, RubyFPV ships ruby_start, ruby_controller,
+    # ruby_rt_station and ruby_central. A narrow pattern once made a live stack
     # look absent.
     _hits=0
     if command -v pgrep >/dev/null 2>&1; then
@@ -541,8 +547,8 @@ if [ "$DIAGNOSE" = 1 ]; then
             _hits=1
         done
     fi
-    [ "$_hits" = 1 ] || echo "    (no OpenHD process is running right now)"
-    echo "  OpenHD service units (running):"
+    [ "$_hits" = 1 ] || echo "    (no FPV stack process is running right now)"
+    echo "  FPV stack service units (running):"
     if command -v systemctl >/dev/null 2>&1; then
         _u=$(systemctl list-units --type=service --no-pager --all 2>/dev/null \
              | awk '/openhd|ohd_|qopenhd|wifibroadcast/ {print "    " $1 " " $3 " " $4}')
@@ -550,7 +556,7 @@ if [ "$DIAGNOSE" = 1 ]; then
     else
         echo "    (no systemctl on this host)"
     fi
-    echo "  OpenHD unit files (installed, even if stopped or failed):"
+    echo "  FPV stack unit files (stopped and failed included):"
     if command -v systemctl >/dev/null 2>&1; then
         _f=$(systemctl list-unit-files --no-pager 2>/dev/null \
              | awk '/openhd|ohd_|qopenhd|wifibroadcast/ {print "    " $1 " " $2}')
@@ -558,7 +564,7 @@ if [ "$DIAGNOSE" = 1 ]; then
     else
         echo "    (no systemctl on this host)"
     fi
-    echo "  OpenHD binaries on disk:"
+    echo "  FPV stack binaries on disk:"
     _b=
     for d in "${CGO3_ROOT:-}/usr/local/bin" "${CGO3_ROOT:-}/usr/bin" \
              "${CGO3_ROOT:-}/opt" "${CGO3_ROOT:-}/usr/local/sbin"; do
@@ -584,7 +590,7 @@ if [ "$DIAGNOSE" = 1 ]; then
     if command -v ip >/dev/null 2>&1; then
         ip -brief addr 2>/dev/null | sed 's/^/    /'
     fi
-    echo "  emitter side (OpenHD writes video here, should not be 0):"
+    echo "  emitter side (the FPV stack writes video here, should not be 0):"
     if command -v nstat >/dev/null 2>&1; then
         nstat -az 2>/dev/null | awk 'NR==1 || /Udp/ {print "    " $0}'
     else
@@ -613,6 +619,15 @@ if [ "$DIAGNOSE" = 1 ]; then
             2>/dev/null | sed 's/^/    /' || echo "    (start-camera.sh absent)"
     fi
     echo
+    if [ -n "$RUBY_DIR" ]; then
+        # Everything below this point is OpenHD-specific (hardware.conf, Evo
+        # JSON settings, the openhd binary). On a RubyFPV host none of it
+        # exists, and printing "OpenHD not found" for each one looks like a
+        # fault when it is simply a different project.
+        echo "=== OpenHD settings ==="
+        echo "  skipped: this host runs RubyFPV ($RUBY_DIR), not OpenHD"
+        exit 0
+    fi
     echo "=== OpenHD settings (Evo keeps JSON, not hardware.conf) ==="
     if [ -n "$OPENHD_EVO_DIR" ]; then
         echo "  directory: $OPENHD_EVO_DIR"

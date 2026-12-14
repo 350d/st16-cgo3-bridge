@@ -555,6 +555,38 @@ if [ "$DIAGNOSE" = 1 ]; then
         echo "  no /usr/local/share/openhd or /etc/openhd on this system"
         echo "  this build predates hardware.conf and Evo settings alike"
     fi
+    echo
+    echo "=== OpenHD version (the air unit must report the SAME string) ==="
+    # A ground/air mismatch shows up as "video protocol was updated": the link
+    # still carries telemetry but the video stream is refused. Print whatever
+    # the installed build says so it can be compared with QOpenHD's air version.
+    _ver=
+    for f in "${CGO3_ROOT:-}/etc/os-release" \
+             "${CGO3_ROOT:-}/usr/local/share/openhd/version.txt" \
+             "${CGO3_ROOT:-}/usr/local/share/openhd/openhd_version"; do
+        [ -f "$f" ] || continue
+        case "$f" in
+            */os-release) _ver=$(sed -n 's/^VERSION=//p' "$f" | head -1) ;;
+            *)            _ver=$(head -1 "$f" 2>/dev/null) ;;
+        esac
+        [ -n "$_ver" ] && { echo "  from $f: $_ver"; break; }
+    done
+    if [ -z "$_ver" ] && command -v dpkg-query >/dev/null 2>&1; then
+        _ver=$(dpkg-query -W -f='${Version}' openhd 2>/dev/null || true)
+        [ -n "$_ver" ] && echo "  openhd package: $_ver"
+    fi
+    if [ -z "$_ver" ]; then
+        for b in "${CGO3_ROOT:-}/usr/local/bin/openhd" \
+                 "${CGO3_ROOT:-}/usr/bin/openhd"; do
+            [ -x "$b" ] || continue
+            _ver=$("$b" --version 2>/dev/null | head -1)
+            [ -n "$_ver" ] && { echo "  $b --version: $_ver"; break; }
+        done
+    fi
+    [ -n "$_ver" ] || echo "  (version not found; read it from QOpenHD instead)"
+    echo "  mismatch symptoms: telemetry fine, video never starts, and the air"
+    echo "  side reports \"video protocol was updated\" - reflash both units to"
+    echo "  the same OpenHD release; there is no compatible mixed-version mode."
     exit 0
 fi
 

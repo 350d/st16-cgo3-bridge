@@ -655,8 +655,9 @@ if [ "$DIAGNOSE" = 1 ]; then
         echo "  not stand between the antennas while it runs."
         echo "  then turn on forwarding so this host can receive the feed:"
         echo "    Menu -> Controller -> Network (or Video) -> Video forward to ETH"
-        echo "    choose RTP, note the port (Ruby documents 5010 as default)"
-        echo "    Raw is not usable here: nothing in this image can repackage it"
+        echo "    choose Raw (H264) for the lowest latency (the emulator also"
+        echo "    detects RTP Stream on the same single port), note the port"
+        echo "    (Ruby documents 5010 as default)"
         echo "  and point the bridge at that port:"
         echo "    sudo bash /opt/cgo3-bridge-src/setup.sh --source rtp:5010"
     fi

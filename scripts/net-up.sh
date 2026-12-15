@@ -20,6 +20,13 @@ if ! ip link set "$IFACE" up; then
     echo "cgo3-net: cannot bring $IFACE up (does the interface exist?)" >&2
     exit 1
 fi
+# The BCM43455 powers the radio down between beacons when power save is on,
+# which shows up as periodic 30-100 ms latency spikes on the video stream.
+# Not every driver implements the setter (and AP mode may reject it), so this
+# is best effort: never fail the network setup over it.
+if command -v iw >/dev/null 2>&1; then
+    iw dev "$IFACE" set power_save off 2>/dev/null || true
+fi
 ip addr flush dev "$IFACE" scope global || true
 if ! ip addr add "$IP/$PREFIX" dev "$IFACE" 2>/dev/null; then
     # A previous run may have left the same address on the card; that is not a

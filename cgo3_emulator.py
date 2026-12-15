@@ -28,7 +28,7 @@ Usage:
 """
 
 import argparse
-import collections
+import functools
 import json
 import random
 import re
@@ -345,6 +345,171 @@ def first_mb_in_slice(nal):
     return v
 
 
+# High profile and friends carry extra chroma/scaling fields before the
+# fields shared with baseline/main.
+_HIGH_PROFILES = {44, 83, 86, 100, 110, 118, 122, 128, 134, 135, 138, 139, 244}
+
+
+class _BitReader:
+    def __init__(self, data):
+        self.data = data
+        self.pos = 0
+        self.total = len(data) * 8
+
+    def read_bits(self, count):
+        if self.pos + count > self.total:
+            raise ValueError("truncated SPS")
+        value = 0
+        for _ in range(count):
+            value = (value << 1) | ((self.data[self.pos >> 3] >>
+                                     (7 - (self.pos & 7))) & 1)
+            self.pos += 1
+        return value
+
+    def read_ue(self):
+        zeros = 0
+        while self.read_bits(1) == 0:
+            zeros += 1
+            if zeros > 31:
+                raise ValueError("bad exp-Golomb")
+        return ((1 << zeros) - 1) + self.read_bits(zeros)
+
+    def read_se(self):
+        value = self.read_ue()
+        return (value + 1) // 2 if value & 1 else -(value // 2)
+
+
+def _skip_scaling_list(reader, size):
+    last_scale = 8
+    next_scale = 8
+    for _ in range(size):
+        if next_scale != 0:
+            next_scale = (last_scale + reader.read_se() + 256) % 256
+        if next_scale != 0:
+            last_scale = next_scale
+
+
+def _escape_rbsp(data):
+    """Insert H.264 emulation prevention bytes into an RBSP byte string."""
+    out = bytearray()
+    zeros = 0
+    for byte in data:
+        if zeros >= 2 and byte <= 3:
+            out.append(3)
+            zeros = 0
+        out.append(byte)
+        if byte == 0:
+            zeros += 1
+        else:
+            zeros = 0
+    return bytes(out)
+
+
+@functools.lru_cache(maxsize=16)
+def strip_sps_vui(nal):
+    """Return the SPS with VUI timing information removed.
+
+    FlightMode.apk's H264Decoder reads VUI timing from the SPS and then
+    deliberately sleeps between slices (Thread.sleep(offset * ...)) in
+    EnqueueInputThread. Without timing_info_present_flag frameInterval stays
+    0 and that artificial delay is skipped entirely. The SPS fields up to
+    vui_parameters_present_flag are kept bit-for-bit; the VUI block is
+    dropped and replaced with vui_parameters_present_flag=0 + rbsp stop bit.
+    """
+    if len(nal) < 4 or (nal[0] & 0x1F) != SPS_NAL:
+        return nal
+    try:
+        rbsp = _rbsp(nal)
+        reader = _BitReader(rbsp)
+        profile = reader.read_bits(8)
+        reader.read_bits(8)                     # constraint flags
+        reader.read_bits(8)                     # level_idc
+        reader.read_ue()                        # seq_parameter_set_id
+        if profile in _HIGH_PROFILES:
+            chroma_format = reader.read_ue()
+            if chroma_format == 3:
+                reader.read_bits(1)             # separate_colour_plane_flag
+            reader.read_ue()                    # bit_depth_luma_minus8
+            reader.read_ue()                    # bit_depth_chroma_minus8
+            reader.read_bits(1)                 # qpprime_y_zero_transform_bypass
+            if reader.read_bits(1):             # seq_scaling_matrix_present_flag
+                count = 12 if chroma_format == 3 else 8
+                for i in range(count):
+                    if reader.read_bits(1):
+                        _skip_scaling_list(reader, 16 if i < 6 else 64)
+        reader.read_ue()                        # log2_max_frame_num_minus4
+        poc_type = reader.read_ue()
+        if poc_type == 0:
+            reader.read_ue()                    # log2_max_pic_order_cnt_lsb_minus4
+        elif poc_type == 1:
+            reader.read_bits(1)                 # delta_pic_order_always_zero
+            reader.read_se()                    # offset_for_non_ref_pic
+            reader.read_se()                    # offset_for_top_to_bottom_field
+            cycle_len = reader.read_ue()
+            if cycle_len > 255:
+                raise ValueError("bad POC cycle")
+            for _ in range(cycle_len):
+                reader.read_se()
+        reader.read_ue()                        # max_num_ref_frames
+        reader.read_bits(1)                     # gaps_in_frame_num_value_allowed
+        reader.read_ue()                        # pic_width_in_mbs_minus1
+        reader.read_ue()                        # pic_height_in_map_units_minus1
+        frame_mbs_only = reader.read_bits(1)
+        if not frame_mbs_only:
+            reader.read_bits(1)                 # mb_adaptive_frame_field_flag
+        reader.read_bits(1)                     # direct_8x8_inference_flag
+        if reader.read_bits(1):                 # frame_cropping_flag
+            for _ in range(4):
+                reader.read_ue()
+        cut = reader.pos                        # position of vui flag
+        bits = []
+        for i in range(cut):
+            bits.append((rbsp[i >> 3] >> (7 - (i & 7))) & 1)
+        bits.append(0)                          # vui_parameters_present_flag = 0
+        bits.append(1)                          # rbsp_stop_one_bit
+        while len(bits) % 8:
+            bits.append(0)
+        out = bytearray()
+        for i in range(0, len(bits), 8):
+            value = 0
+            for bit in bits[i:i + 8]:
+                value = (value << 1) | bit
+            out.append(value)
+        return bytes([nal[0]]) + _escape_rbsp(bytes(out))
+    except (IndexError, ValueError):
+        return nal
+
+
+class FrameSubscriber:
+    """Single-slot latest-frame mailbox with event-driven wakeup."""
+
+    __slots__ = ("_cond", "_frame", "_closed")
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._frame = None
+        self._closed = False
+
+    def push(self, frame):
+        with self._cond:
+            self._frame = frame                  # drop older frame, keep latest
+            self._cond.notify()
+
+    def get(self, timeout=0.05):
+        with self._cond:
+            if self._frame is None and not self._closed:
+                self._cond.wait(timeout)
+            frame = self._frame
+            self._frame = None
+            return frame
+
+    def close(self):
+        with self._cond:
+            self._closed = True
+            self._frame = None
+            self._cond.notify_all()
+
+
 class AnnexBSplitter:
     """Incremental Annex-B splitter, returns only complete NAL units."""
 
@@ -375,8 +540,6 @@ class AnnexBSplitter:
 
 class H264Source(threading.Thread):
     """Reads H.264 once and fans whole access units out to RTSP sessions."""
-
-    MAX_FRAMES = 60                              # ~2 s at 30 fps
 
     def __init__(self, spec, fps=25.0):
         super().__init__(daemon=True)
@@ -427,22 +590,21 @@ class H264Source(threading.Thread):
 
     # ---- fan-out --------------------------------------------------------- #
     def subscribe(self):
-        q = collections.deque()
+        sub = FrameSubscriber()
         with self.subs_lock:
-            self.subs.append(q)
-        return q
+            self.subs.append(sub)
+        return sub
 
-    def unsubscribe(self, q):
+    def unsubscribe(self, sub):
         with self.subs_lock:
-            if q in self.subs:
-                self.subs.remove(q)
+            if sub in self.subs:
+                self.subs.remove(sub)
+        sub.close()
 
     def _publish(self, frame):
         with self.subs_lock:
-            for q in self.subs:
-                q.append(frame)
-                while len(q) > self.MAX_FRAMES:
-                    q.popleft()
+            for sub in self.subs:
+                sub.push(frame)
 
     # ---- RTP depacketizer (payload type 96) ------------------------------ #
     def _rtp_to_nals(self, pkt):
@@ -495,6 +657,7 @@ class H264Source(threading.Thread):
         for nal in nals:
             nal_type = nal[0] & 0x1F
             if nal_type == SPS_NAL:
+                nal = strip_sps_vui(nal)
                 self.sps = nal
             elif nal_type == PPS_NAL:
                 self.pps = nal
@@ -693,6 +856,16 @@ class RtspSession(threading.Thread):
         if self.server_rtp_sock is None:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # Ask the kernel to keep these packets on the low-delay path and
+            # give the send queue enough headroom for a full IDR burst.
+            try:
+                s.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 0x10)
+            except OSError:
+                pass
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 18)
+            except OSError:
+                pass
             s.bind(("0.0.0.0", 0))
             self.server_rtp_sock = s
             self.server_rtp_port = s.getsockname()[1]
@@ -746,11 +919,10 @@ class RtspSession(threading.Thread):
     def stream_loop(self):
         src = self.server.source
         queue = src.subscribe()
-        step = int(CLOCK / max(src.fps, 1.0))
-        ts = random.randint(0, 0x7FFFFFFF)
         self.seq = random.randint(0, 0xFFFF)
         # put the parameter sets on the wire immediately: the ST16 starts
         # decoding as soon as PLAY returns and ignores the SDP ones
+        ts = int(time.monotonic() * CLOCK) & 0xFFFFFFFF
         if src.sps:
             self.send_nal(src.sps, ts, False)
         if src.pps:
@@ -758,12 +930,10 @@ class RtspSession(threading.Thread):
         try:
             started = False
             while self.playing and not self.stop_flag:
-                if not queue:
-                    time.sleep(0.002)
-                    continue
-                frame = queue.popleft()
+                frame = queue.get(0.05)
                 if not frame:
                     continue
+                ts = int(time.monotonic() * CLOCK) & 0xFFFFFFFF
                 has_idr = any(nal[0] & 0x1F == IDR_NAL for nal, _ in frame)
                 if not started:
                     # never hand a partial GOP to MediaCodec: wait for an IDR
@@ -784,7 +954,6 @@ class RtspSession(threading.Thread):
                 last = len(frame) - 1
                 for i, (nal, _) in enumerate(frame):
                     self.send_nal(nal, ts, i == last)
-                ts = (ts + step) & 0xFFFFFFFF
         finally:
             src.unsubscribe(queue)
 
